@@ -83,7 +83,8 @@ customer yet, but it takes part in the no-overlap constraint, so nobody else can
 ### Waitlist
 
 `waitlist_entry`: `id`, `business_id`, `customer_id`, `service_id`, `preferred_staff_id`
-(nullable = any staff), `desired_window` `tstzrange`, `status`, `created_at`
+(nullable = any staff), `desired_from`, `desired_to`, `desired_window` (generated from
+`desired_from`/`desired_to`, see ADR 0005), `status`, `version`, `created_at`, `cancelled_at`
 
 - At most one `ACTIVE` entry per `(business_id, customer_id, service_id)` (partial unique index).
 
