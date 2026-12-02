@@ -41,6 +41,9 @@ flowchart LR
     availability --> catalog
     availability --> business
     waitlist --> booking
+    waitlist --> business
+    waitlist --> catalog
+    waitlist --> staff
     booking -. AppointmentCancelled .-> waitlist
     booking -. events .-> notification
     waitlist -. events .-> notification
