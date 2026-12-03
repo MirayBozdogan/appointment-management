@@ -139,6 +139,12 @@ class BookingService implements BookingApi {
 		find(businessId, holdId).release();
 	}
 
+	@Override
+	@Transactional
+	public void confirmHold(UUID businessId, UUID holdId, UUID customerId) {
+		find(businessId, holdId).confirm(customerId);
+	}
+
 	/**
 	 * The appointment must start on the 15-minute grid and fit completely inside one working
 	 * interval, both evaluated in the business's local time (ADR 0004).

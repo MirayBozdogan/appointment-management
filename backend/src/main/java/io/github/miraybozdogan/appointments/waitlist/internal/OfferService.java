@@ -17,6 +17,7 @@ import io.github.miraybozdogan.appointments.booking.BookingApi;
 import io.github.miraybozdogan.appointments.business.BusinessApi;
 
 @Service
+@Transactional(readOnly = true)
 class OfferService {
 
 	private final OfferRepository offers;
@@ -36,6 +37,44 @@ class OfferService {
 		this.booking = booking;
 		this.businesses = businesses;
 		this.clock = clock;
+	}
+
+	OfferView get(UUID businessId, UUID offerId) {
+		return find(businessId, offerId).toView();
+	}
+
+	/**
+	 * The customer takes the slot: the offer becomes ACCEPTED, the hold is booked for the
+	 * customer and the waitlist entry is fulfilled, all in one transaction.
+	 */
+	@Transactional
+	OfferView accept(UUID businessId, UUID offerId) {
+		OfferView offer = find(businessId, offerId).toView();
+		// Clears the persistence context, so the entry is loaded after it.
+		answer(offerId, OfferStatus.ACCEPTED);
+
+		WaitlistEntry entry = entries.findById(offer.waitlistEntryId()).orElseThrow();
+		if (!entry.isActive()) {
+			// For example, the customer left the waitlist after the offer was made. Throwing
+			// rolls back the update above, so the offer stays PENDING until it expires.
+			throw new OfferNotAnswerableException(offerId, "the waitlist entry is no longer active");
+		}
+		entry.fulfill();
+		booking.confirmHold(businessId, offer.holdAppointmentId(), entry.customerId());
+		return get(businessId, offerId);
+	}
+
+	/**
+	 * The customer does not want the slot: it is offered to the next matching entry, or
+	 * released if nobody is left.
+	 */
+	@Transactional
+	OfferView decline(UUID businessId, UUID offerId) {
+		OfferView offer = find(businessId, offerId).toView();
+		answer(offerId, OfferStatus.DECLINED);
+
+		offerNextOrRelease(businessId, offer.holdAppointmentId());
+		return get(businessId, offerId);
 	}
 
 	/**
@@ -76,6 +115,17 @@ class OfferService {
 		// An offer cannot be accepted after the slot has started.
 		Instant expiresAt = now.plus(ttl).isBefore(hold.startAt()) ? now.plus(ttl) : hold.startAt();
 		offers.save(Offer.pending(next.get(), holdId, now, expiresAt));
+	}
+
+	private void answer(UUID offerId, OfferStatus status) {
+		if (offers.answerIfPending(offerId, status, clock.instant()) == 0) {
+			throw new OfferNotAnswerableException(offerId, "it was already answered or has expired");
+		}
+	}
+
+	private Offer find(UUID businessId, UUID offerId) {
+		return offers.findByIdAndBusinessId(offerId, businessId)
+				.orElseThrow(() -> new OfferNotFoundException(offerId));
 	}
 
 }

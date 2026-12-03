@@ -78,6 +78,22 @@ class WaitlistEntry {
 		cancelledAt = now;
 	}
 
+	boolean isActive() {
+		return status == WaitlistEntryStatus.ACTIVE;
+	}
+
+	/** One of its offers was accepted. */
+	void fulfill() {
+		if (status != WaitlistEntryStatus.ACTIVE) {
+			throw new IllegalStateException("Waitlist entry " + id + " is " + status + ", not ACTIVE");
+		}
+		status = WaitlistEntryStatus.FULFILLED;
+	}
+
+	UUID customerId() {
+		return customerId;
+	}
+
 	WaitlistEntryView toView() {
 		return new WaitlistEntryView(id, businessId, customerId, serviceId, preferredStaffId, desiredFrom, desiredTo,
 				status, createdAt);

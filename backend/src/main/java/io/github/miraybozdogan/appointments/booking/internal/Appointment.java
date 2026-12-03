@@ -102,10 +102,20 @@ class Appointment {
 	}
 
 	void release() {
+		requireHeld();
+		status = AppointmentStatus.RELEASED;
+	}
+
+	void confirm(UUID customerId) {
+		requireHeld();
+		this.customerId = customerId;
+		status = AppointmentStatus.BOOKED;
+	}
+
+	private void requireHeld() {
 		if (status != AppointmentStatus.HELD) {
 			throw new IllegalStateException("Appointment " + id + " is " + status + ", not HELD");
 		}
-		status = AppointmentStatus.RELEASED;
 	}
 
 	AppointmentCancelled cancelledEvent(UUID holdId) {

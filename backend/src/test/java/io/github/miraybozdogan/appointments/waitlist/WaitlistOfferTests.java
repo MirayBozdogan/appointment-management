@@ -30,8 +30,8 @@ import io.github.miraybozdogan.appointments.TestcontainersConfiguration;
 
 /**
  * What happens to a cancelled slot: the waitlist listener offers it to the oldest matching
- * entry, or releases it. The listener runs asynchronously after the cancellation commits,
- * so the tests wait for its result.
+ * entry, or releases it, and the customer accepts or declines the offer. The listener runs
+ * asynchronously after the cancellation commits, so the tests wait for the first offer.
  */
 @Import(TestcontainersConfiguration.class)
 @SpringBootTest
@@ -125,7 +125,104 @@ class WaitlistOfferTests {
 		assertThat(awaitOffers(1).getFirst().expiresAt()).isEqualTo(start);
 	}
 
-	record OfferRow(UUID waitlistEntryId, UUID holdAppointmentId, String status, Instant offeredAt,
+	@Test
+	void acceptingBooksTheSlotForTheCustomer() {
+		String appointmentId = book(at("11:00"));
+		String entryId = join(null, at("10:00"), at("12:00"));
+		cancel(appointmentId);
+		OfferRow offer = awaitOffers(1).getFirst();
+
+		assertThat(answer(offer.id(), "accept")).hasStatusOk()
+				.bodyJson().extractingPath("$.status").isEqualTo("ACCEPTED");
+
+		assertThat(status(offer.holdAppointmentId())).isEqualTo("BOOKED");
+		assertThat(jdbc.sql("SELECT customer_id FROM appointment WHERE id = ?").param(offer.holdAppointmentId())
+				.query(UUID.class).single())
+				.isEqualTo(jdbc.sql("SELECT customer_id FROM waitlist_entry WHERE id = ?::uuid").param(entryId)
+						.query(UUID.class).single());
+		assertThat(mvc.get().uri("/api/businesses/{b}/waitlist/{e}", businessId, entryId)).hasStatusOk()
+				.bodyJson().extractingPath("$.status").isEqualTo("FULFILLED");
+
+		// An offer is answered only once.
+		assertThat(answer(offer.id(), "accept")).hasStatus(HttpStatus.CONFLICT);
+		assertThat(answer(offer.id(), "decline")).hasStatus(HttpStatus.CONFLICT);
+	}
+
+	@Test
+	void decliningOffersTheSlotToTheNextEntryAndReleasesItWhenNobodyIsLeft() {
+		String appointmentId = book(at("11:00"));
+		String first = join(null, at("10:00"), at("12:00"));
+		String second = join(staffId, at("09:00"), at("18:00"));
+		cancel(appointmentId);
+		OfferRow firstOffer = awaitOffers(1).getFirst();
+		assertThat(firstOffer.waitlistEntryId()).hasToString(first);
+
+		assertThat(answer(firstOffer.id(), "decline")).hasStatusOk()
+				.bodyJson().extractingPath("$.status").isEqualTo("DECLINED");
+
+		// The next offer is made in the same request, not by the listener.
+		OfferRow secondOffer = pendingOffer();
+		assertThat(secondOffer.waitlistEntryId()).hasToString(second);
+		assertThat(secondOffer.holdAppointmentId()).isEqualTo(firstOffer.holdAppointmentId());
+		assertThat(status(firstOffer.holdAppointmentId())).isEqualTo("HELD");
+
+		assertThat(answer(secondOffer.id(), "decline")).hasStatusOk();
+
+		assertThat(status(firstOffer.holdAppointmentId())).isEqualTo("RELEASED");
+		// Declining keeps the customer on the waitlist for other slots.
+		assertThat(mvc.get().uri("/api/businesses/{b}/waitlist/{e}", businessId, first)).hasStatusOk()
+				.bodyJson().extractingPath("$.status").isEqualTo("ACTIVE");
+	}
+
+	@Test
+	void expiredOfferCannotBeAccepted() {
+		String appointmentId = book(at("11:00"));
+		join(null, at("10:00"), at("12:00"));
+		cancel(appointmentId);
+		OfferRow offer = awaitOffers(1).getFirst();
+		// Moves the deadline into the past. There is no expiry job yet to mark it EXPIRED,
+		// which is exactly the case the conditional update has to handle.
+		jdbc.sql("""
+				UPDATE offer SET offered_at = now() - interval '20 minutes', expires_at = now() - interval '5 minutes'
+				WHERE id = ?""").param(offer.id()).update();
+
+		assertThat(answer(offer.id(), "accept")).hasStatus(HttpStatus.CONFLICT);
+		assertThat(pendingOffer().id()).isEqualTo(offer.id());
+		assertThat(status(offer.holdAppointmentId())).isEqualTo("HELD");
+	}
+
+	@Test
+	void acceptingFailsAndChangesNothingWhenTheEntryWasCancelled() {
+		String appointmentId = book(at("11:00"));
+		String entryId = join(null, at("10:00"), at("12:00"));
+		cancel(appointmentId);
+		OfferRow offer = awaitOffers(1).getFirst();
+		assertThat(mvc.post().uri("/api/businesses/{b}/waitlist/{e}/cancel", businessId, entryId)).hasStatusOk();
+
+		assertThat(answer(offer.id(), "accept")).hasStatus(HttpStatus.CONFLICT);
+		assertThat(pendingOffer().id()).isEqualTo(offer.id());
+		assertThat(status(offer.holdAppointmentId())).isEqualTo("HELD");
+	}
+
+	@Test
+	void doesNotExposeOffersOfAnotherBusiness() {
+		String appointmentId = book(at("11:00"));
+		join(null, at("10:00"), at("12:00"));
+		cancel(appointmentId);
+		OfferRow offer = awaitOffers(1).getFirst();
+		String otherBusinessId = id(post("/api/businesses", """
+				{"name": "Other", "slug": "other-%s", "timezone": "Europe/Istanbul"}
+				""".formatted(UUID.randomUUID().toString().substring(0, 8))));
+
+		assertThat(mvc.get().uri("/api/businesses/{b}/offers/{o}", otherBusinessId, offer.id()))
+				.hasStatus(HttpStatus.NOT_FOUND);
+		assertThat(mvc.post().uri("/api/businesses/{b}/offers/{o}/accept", otherBusinessId, offer.id()))
+				.hasStatus(HttpStatus.NOT_FOUND);
+		assertThat(mvc.get().uri("/api/businesses/{b}/offers/{o}", businessId, offer.id())).hasStatusOk()
+				.bodyJson().extractingPath("$.status").isEqualTo("PENDING");
+	}
+
+	record OfferRow(UUID id, UUID waitlistEntryId, UUID holdAppointmentId, String status, Instant offeredAt,
 			Instant expiresAt) {
 	}
 
@@ -136,12 +233,20 @@ class WaitlistOfferTests {
 
 	private List<OfferRow> offers() {
 		return jdbc.sql("""
-				SELECT o.waitlist_entry_id, o.hold_appointment_id, o.status, o.offered_at, o.expires_at
+				SELECT o.id, o.waitlist_entry_id, o.hold_appointment_id, o.status, o.offered_at, o.expires_at
 				FROM offer o JOIN appointment a ON a.id = o.hold_appointment_id
 				WHERE a.business_id = ?::uuid""")
 				.param(businessId)
 				.query(OfferRow.class)
 				.list();
+	}
+
+	private OfferRow pendingOffer() {
+		return offers().stream().filter(offer -> offer.status().equals("PENDING")).findFirst().orElseThrow();
+	}
+
+	private MvcTestResult answer(UUID offerId, String action) {
+		return mvc.post().uri("/api/businesses/{b}/offers/{o}/" + action, businessId, offerId).exchange();
 	}
 
 	private String status(UUID appointmentId) {

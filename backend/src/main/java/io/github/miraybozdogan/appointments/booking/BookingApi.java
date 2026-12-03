@@ -30,4 +30,11 @@ public interface BookingApi {
 	 */
 	void releaseHold(UUID businessId, UUID holdId);
 
+	/**
+	 * Books a held slot for the customer whose waitlist offer for it was accepted.
+	 * @throws AppointmentNotFoundException if the business has no appointment with this id
+	 * @throws IllegalStateException if the appointment is not held
+	 */
+	void confirmHold(UUID businessId, UUID holdId, UUID customerId);
+
 }

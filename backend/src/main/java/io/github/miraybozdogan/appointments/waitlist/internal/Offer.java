@@ -57,4 +57,8 @@ class Offer {
 		return offer;
 	}
 
+	OfferView toView() {
+		return new OfferView(id, waitlistEntryId, holdAppointmentId, status, offeredAt, expiresAt, respondedAt);
+	}
+
 }
