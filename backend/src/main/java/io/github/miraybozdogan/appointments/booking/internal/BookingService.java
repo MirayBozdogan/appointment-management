@@ -11,10 +11,12 @@ import java.util.Set;
 import java.util.UUID;
 
 import org.hibernate.exception.ConstraintViolationException;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import io.github.miraybozdogan.appointments.booking.AppointmentCancelled;
 import io.github.miraybozdogan.appointments.booking.AppointmentNotFoundException;
 import io.github.miraybozdogan.appointments.booking.AppointmentStatus;
 import io.github.miraybozdogan.appointments.booking.AppointmentView;
@@ -45,14 +47,17 @@ class BookingService implements BookingApi {
 
 	private final StaffApi staff;
 
+	private final ApplicationEventPublisher events;
+
 	private final Clock clock;
 
 	BookingService(AppointmentRepository appointments, BusinessApi businesses, CatalogApi catalog, StaffApi staff,
-			Clock clock) {
+			ApplicationEventPublisher events, Clock clock) {
 		this.appointments = appointments;
 		this.businesses = businesses;
 		this.catalog = catalog;
 		this.staff = staff;
+		this.events = events;
 		this.clock = clock;
 	}
 
@@ -105,10 +110,25 @@ class BookingService implements BookingApi {
 				.toList();
 	}
 
+	/**
+	 * Cancels the appointment and, if it has not started yet, holds the freed slot for the
+	 * waitlist. The hold and the AppointmentCancelled event are saved in the same transaction
+	 * as the cancellation.
+	 */
 	@Transactional
 	AppointmentView cancel(UUID businessId, UUID appointmentId) {
 		Appointment appointment = find(businessId, appointmentId);
-		appointment.cancel(clock.instant());
+		Instant now = clock.instant();
+		appointment.cancel(now);
+
+		UUID holdId = null;
+		if (appointment.startsAfter(now)) {
+			// Hibernate runs inserts before updates when it flushes. Without this flush the hold
+			// would be inserted while the old row is still BOOKED and break appointment_no_overlap.
+			appointments.flush();
+			holdId = appointments.save(appointment.holdFreedSlot()).toView().id();
+		}
+		events.publishEvent(appointment.cancelledEvent(holdId));
 		return appointment.toView();
 	}
 

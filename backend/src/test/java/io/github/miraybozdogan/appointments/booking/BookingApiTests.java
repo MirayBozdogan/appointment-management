@@ -16,6 +16,9 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.event.ApplicationEvents;
+import org.springframework.test.context.event.RecordApplicationEvents;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 
@@ -24,6 +27,7 @@ import io.github.miraybozdogan.appointments.TestcontainersConfiguration;
 @Import(TestcontainersConfiguration.class)
 @SpringBootTest
 @AutoConfigureMockMvc
+@RecordApplicationEvents
 class BookingApiTests {
 
 	static final ZoneId ISTANBUL = ZoneId.of("Europe/Istanbul");
@@ -33,6 +37,12 @@ class BookingApiTests {
 
 	@Autowired
 	MockMvcTester mvc;
+
+	@Autowired
+	JdbcClient jdbc;
+
+	@Autowired
+	ApplicationEvents events;
 
 	String businessId;
 
@@ -103,14 +113,43 @@ class BookingApiTests {
 	}
 
 	@Test
-	void cancellingFreesTheSlotAndCannotBeRepeated() {
+	void cancellingHoldsTheSlotForTheWaitlistAndCannotBeRepeated() {
 		String appointmentId = id(book(at("11:00")));
 		String cancelUri = "/api/businesses/" + businessId + "/appointments/" + appointmentId + "/cancel";
 
 		assertThat(mvc.post().uri(cancelUri)).hasStatusOk()
 				.bodyJson().extractingPath("$.status").isEqualTo("CANCELLED");
-		assertThat(book(at("11:00"))).hasStatus(HttpStatus.CREATED);
+
+		AppointmentCancelled cancelled = events.stream(AppointmentCancelled.class).findFirst().orElseThrow();
+		assertThat(cancelled.appointmentId()).hasToString(appointmentId);
+		assertThat(cancelled.startAt()).isEqualTo(at("11:00").toInstant());
+		assertThat(mvc.get().uri("/api/businesses/{b}/appointments/{a}", businessId, cancelled.holdId()))
+				.hasStatusOk()
+				.bodyJson().extractingPath("$.status").isEqualTo("HELD");
+
+		// The hold reserves the slot, so nobody can book it directly.
+		assertThat(book(at("11:00"))).hasStatus(HttpStatus.CONFLICT);
 		assertThat(mvc.post().uri(cancelUri)).hasStatus(HttpStatus.CONFLICT);
+	}
+
+	@Test
+	void cancellingAnAppointmentThatAlreadyStartedHoldsNothing() {
+		// The API refuses past bookings, so the row is inserted directly.
+		UUID appointmentId = UUID.randomUUID();
+		OffsetDateTime start = OffsetDateTime.now(ISTANBUL).minusHours(1);
+		jdbc.sql("""
+				INSERT INTO appointment (id, business_id, staff_id, service_id, customer_id, start_at, end_at, status)
+				VALUES (?, ?::uuid, ?::uuid, ?::uuid, ?, ?, ?, 'BOOKED')""")
+				.params(appointmentId, businessId, staffId, serviceId, UUID.randomUUID(), start, start.plusMinutes(30))
+				.update();
+
+		assertThat(mvc.post().uri("/api/businesses/{b}/appointments/{a}/cancel", businessId, appointmentId))
+				.hasStatusOk();
+
+		AppointmentCancelled cancelled = events.stream(AppointmentCancelled.class).findFirst().orElseThrow();
+		assertThat(cancelled.holdId()).isNull();
+		assertThat(jdbc.sql("SELECT count(*) FROM appointment WHERE staff_id = ?::uuid AND status = 'HELD'")
+				.param(staffId).query(Integer.class).single()).isZero();
 	}
 
 	@Test
