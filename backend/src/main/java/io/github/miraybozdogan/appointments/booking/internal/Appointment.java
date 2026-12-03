@@ -101,6 +101,13 @@ class Appointment {
 		cancelledAt = now;
 	}
 
+	void release() {
+		if (status != AppointmentStatus.HELD) {
+			throw new IllegalStateException("Appointment " + id + " is " + status + ", not HELD");
+		}
+		status = AppointmentStatus.RELEASED;
+	}
+
 	AppointmentCancelled cancelledEvent(UUID holdId) {
 		return new AppointmentCancelled(id, businessId, staffId, serviceId, startAt, endAt, holdId);
 	}
