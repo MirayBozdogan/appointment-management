@@ -1,0 +1,219 @@
+package io.github.miraybozdogan.appointments.waitlist;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.UUID;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.web.servlet.assertj.MockMvcTester;
+import org.springframework.test.web.servlet.assertj.MvcTestResult;
+
+import io.github.miraybozdogan.appointments.TestcontainersConfiguration;
+
+/**
+ * What happens to a cancelled slot: the waitlist listener offers it to the oldest matching
+ * entry, or releases it. The listener runs asynchronously after the cancellation commits,
+ * so the tests wait for its result.
+ */
+@Import(TestcontainersConfiguration.class)
+@SpringBootTest
+@AutoConfigureMockMvc
+class WaitlistOfferTests {
+
+	static final ZoneId ISTANBUL = ZoneId.of("Europe/Istanbul");
+
+	/** A day one week ahead; staff work 09:00-18:00 every day. */
+	static final LocalDate DAY = LocalDate.now(ISTANBUL).plusDays(7);
+
+	@Autowired
+	MockMvcTester mvc;
+
+	@Autowired
+	JdbcClient jdbc;
+
+	String businessId;
+
+	String serviceId;
+
+	String staffId;
+
+	@BeforeEach
+	void setUp() {
+		String slug = "offer-" + UUID.randomUUID().toString().substring(0, 8);
+		businessId = id(post("/api/businesses", """
+				{"name": "Test", "slug": "%s", "timezone": "Europe/Istanbul"}
+				""".formatted(slug)));
+		serviceId = id(post("/api/businesses/" + businessId + "/services", """
+				{"name": "Saç kesimi", "durationMinutes": 30, "priceCents": 50000}
+				"""));
+		staffId = createStaff("Ayşe");
+	}
+
+	@Test
+	void offersTheFreedSlotToTheOldestMatchingEntry() {
+		String otherStaffId = createStaff("Mehmet");
+		String appointmentId = book(at("11:00"));
+
+		join(null, at("11:15"), at("13:00")); // window does not contain 11:00
+		join(otherStaffId, at("09:00"), at("18:00")); // wants another staff member
+		String oldest = join(null, at("10:00"), at("12:00"));
+		join(staffId, at("09:00"), at("18:00")); // matches, but joined later
+
+		cancel(appointmentId);
+
+		List<OfferRow> offers = awaitOffers(1);
+		OfferRow offer = offers.getFirst();
+		assertThat(offer.waitlistEntryId()).hasToString(oldest);
+		assertThat(offer.status()).isEqualTo("PENDING");
+		assertThat(Duration.between(offer.offeredAt(), offer.expiresAt())).isEqualTo(Duration.ofMinutes(15));
+
+		// The slot stays held while it is offered.
+		assertThat(status(offer.holdAppointmentId())).isEqualTo("HELD");
+		assertThat(post("/api/businesses/" + businessId + "/appointments", bookingJson(at("11:00"))))
+				.hasStatus(HttpStatus.CONFLICT);
+	}
+
+	@Test
+	void releasesTheHoldWhenNoEntryMatches() {
+		String appointmentId = book(at("11:00"));
+		join(null, at("14:00"), at("16:00"));
+
+		cancel(appointmentId);
+
+		await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(jdbc.sql("""
+				SELECT count(*) FROM appointment WHERE business_id = ?::uuid AND status = 'RELEASED'""")
+				.param(businessId).query(Integer.class).single()).isOne());
+		assertThat(offers()).isEmpty();
+		assertThat(post("/api/businesses/" + businessId + "/appointments", bookingJson(at("11:00"))))
+				.hasStatus(HttpStatus.CREATED);
+	}
+
+	@Test
+	void offerExpiresWhenTheSlotStartsIfThatIsSooner() {
+		// Starts in 10 minutes, before the default 15-minute offer would end. The API only
+		// books on the 15-minute grid, so the row is inserted directly.
+		Instant start = Instant.now().plus(10, ChronoUnit.MINUTES).truncatedTo(ChronoUnit.SECONDS);
+		UUID appointmentId = UUID.randomUUID();
+		jdbc.sql("""
+				INSERT INTO appointment (id, business_id, staff_id, service_id, customer_id, start_at, end_at, status)
+				VALUES (?, ?::uuid, ?::uuid, ?::uuid, ?, ?, ?, 'BOOKED')""")
+				.params(appointmentId, businessId, staffId, serviceId, UUID.randomUUID(), start.atOffset(ZoneOffset.UTC),
+						start.plus(30, ChronoUnit.MINUTES).atOffset(ZoneOffset.UTC))
+				.update();
+		join(null, OffsetDateTime.now(ISTANBUL), OffsetDateTime.now(ISTANBUL).plusHours(2));
+
+		cancel(appointmentId.toString());
+
+		assertThat(awaitOffers(1).getFirst().expiresAt()).isEqualTo(start);
+	}
+
+	record OfferRow(UUID waitlistEntryId, UUID holdAppointmentId, String status, Instant offeredAt,
+			Instant expiresAt) {
+	}
+
+	private List<OfferRow> awaitOffers(int count) {
+		await().atMost(Duration.ofSeconds(10)).until(() -> offers().size() == count);
+		return offers();
+	}
+
+	private List<OfferRow> offers() {
+		return jdbc.sql("""
+				SELECT o.waitlist_entry_id, o.hold_appointment_id, o.status, o.offered_at, o.expires_at
+				FROM offer o JOIN appointment a ON a.id = o.hold_appointment_id
+				WHERE a.business_id = ?::uuid""")
+				.param(businessId)
+				.query(OfferRow.class)
+				.list();
+	}
+
+	private String status(UUID appointmentId) {
+		return jdbc.sql("SELECT status FROM appointment WHERE id = ?").param(appointmentId).query(String.class)
+				.single();
+	}
+
+	private String createStaff(String name) {
+		String id = id(post("/api/businesses/" + businessId + "/staff", """
+				{"displayName": "%s"}
+				""".formatted(name)));
+		put("/api/businesses/" + businessId + "/staff/" + id + "/services", """
+				{"serviceIds": ["%s"]}
+				""".formatted(serviceId));
+		put("/api/businesses/" + businessId + "/staff/" + id + "/working-hours", everyDay("09:00", "18:00"));
+		return id;
+	}
+
+	private String book(OffsetDateTime startAt) {
+		MvcTestResult result = post("/api/businesses/" + businessId + "/appointments", bookingJson(startAt));
+		assertThat(result).hasStatus(HttpStatus.CREATED);
+		return id(result);
+	}
+
+	private String bookingJson(OffsetDateTime startAt) {
+		return """
+				{"staffId": "%s", "serviceId": "%s", "customerId": "%s", "startAt": "%s"}
+				""".formatted(staffId, serviceId, UUID.randomUUID(), startAt);
+	}
+
+	private void cancel(String appointmentId) {
+		assertThat(mvc.post().uri("/api/businesses/{b}/appointments/{a}/cancel", businessId, appointmentId))
+				.hasStatusOk();
+	}
+
+	private String join(String preferredStaffId, OffsetDateTime from, OffsetDateTime to) {
+		String preferred = preferredStaffId == null ? "null" : "\"" + preferredStaffId + "\"";
+		MvcTestResult result = post("/api/businesses/" + businessId + "/waitlist", """
+				{"customerId": "%s", "serviceId": "%s", "preferredStaffId": %s, "desiredFrom": "%s", "desiredTo": "%s"}
+				""".formatted(UUID.randomUUID(), serviceId, preferred, from, to));
+		assertThat(result).hasStatus(HttpStatus.CREATED);
+		return id(result);
+	}
+
+	private static OffsetDateTime at(String localTime) {
+		return DAY.atTime(LocalTime.parse(localTime)).atZone(ISTANBUL).toOffsetDateTime();
+	}
+
+	private static String everyDay(String start, String end) {
+		StringBuilder intervals = new StringBuilder();
+		for (String day : new String[] { "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY",
+				"SUNDAY" }) {
+			if (!intervals.isEmpty()) {
+				intervals.append(',');
+			}
+			intervals.append("""
+					{"dayOfWeek": "%s", "start": "%s", "end": "%s"}""".formatted(day, start, end));
+		}
+		return "{\"intervals\": [" + intervals + "]}";
+	}
+
+	private MvcTestResult post(String uri, String json) {
+		return mvc.post().uri(uri).contentType(MediaType.APPLICATION_JSON).content(json).exchange();
+	}
+
+	private void put(String uri, String json) {
+		assertThat(mvc.put().uri(uri).contentType(MediaType.APPLICATION_JSON).content(json)).hasStatusOk();
+	}
+
+	private static String id(MvcTestResult result) {
+		String location = result.getResponse().getHeader("Location");
+		return location.substring(location.lastIndexOf('/') + 1);
+	}
+
+}

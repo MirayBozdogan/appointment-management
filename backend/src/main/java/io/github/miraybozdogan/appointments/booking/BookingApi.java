@@ -18,4 +18,16 @@ public interface BookingApi {
 	 */
 	List<AppointmentView> activeAppointments(UUID businessId, UUID staffId, Instant from, Instant to);
 
+	/**
+	 * @throws AppointmentNotFoundException if the business has no appointment with this id
+	 */
+	AppointmentView get(UUID businessId, UUID appointmentId);
+
+	/**
+	 * Releases a held slot that no waitlist entry took, so it can be booked again.
+	 * @throws AppointmentNotFoundException if the business has no appointment with this id
+	 * @throws IllegalStateException if the appointment is not held
+	 */
+	void releaseHold(UUID businessId, UUID holdId);
+
 }

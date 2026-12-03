@@ -61,7 +61,8 @@ class BookingService implements BookingApi {
 		this.clock = clock;
 	}
 
-	AppointmentView get(UUID businessId, UUID appointmentId) {
+	@Override
+	public AppointmentView get(UUID businessId, UUID appointmentId) {
 		return find(businessId, appointmentId).toView();
 	}
 
@@ -130,6 +131,12 @@ class BookingService implements BookingApi {
 		}
 		events.publishEvent(appointment.cancelledEvent(holdId));
 		return appointment.toView();
+	}
+
+	@Override
+	@Transactional
+	public void releaseHold(UUID businessId, UUID holdId) {
+		find(businessId, holdId).release();
 	}
 
 	/**
