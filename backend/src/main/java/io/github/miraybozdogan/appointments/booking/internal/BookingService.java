@@ -1,5 +1,6 @@
 package io.github.miraybozdogan.appointments.booking.internal;
 
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -12,6 +13,7 @@ import java.util.UUID;
 
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -38,6 +40,8 @@ class BookingService implements BookingApi {
 			EnumSet.of(AppointmentStatus.BOOKED, AppointmentStatus.HELD);
 
 	private static final String NO_OVERLAP_CONSTRAINT = "appointment_no_overlap";
+
+	private static final String DEADLOCK_SQL_STATE = "40P01";
 
 	private final AppointmentRepository appointments;
 
@@ -98,6 +102,16 @@ class BookingService implements BookingApi {
 		}
 		catch (DataIntegrityViolationException e) {
 			if (violates(e, NO_OVERLAP_CONSTRAINT)) {
+				throw new SlotUnavailableException();
+			}
+			throw e;
+		}
+		catch (CannotAcquireLockException e) {
+			// Two transactions inserting overlapping appointments can each wait for the other's
+			// uncommitted row. PostgreSQL then aborts one of them with a deadlock error and the
+			// other one gets the slot, so this request lost the race like any other.
+			if (e.getMostSpecificCause() instanceof SQLException sql
+					&& DEADLOCK_SQL_STATE.equals(sql.getSQLState())) {
 				throw new SlotUnavailableException();
 			}
 			throw e;
