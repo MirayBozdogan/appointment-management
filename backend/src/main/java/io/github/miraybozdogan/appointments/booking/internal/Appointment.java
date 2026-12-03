@@ -6,6 +6,7 @@ import java.util.UUID;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UuidGenerator;
 
+import io.github.miraybozdogan.appointments.booking.AppointmentCancelled;
 import io.github.miraybozdogan.appointments.booking.AppointmentStatus;
 import io.github.miraybozdogan.appointments.booking.AppointmentView;
 import jakarta.persistence.Column;
@@ -73,12 +74,35 @@ class Appointment {
 		return appointment;
 	}
 
+	/**
+	 * A slot freed by this cancelled appointment, reserved for the waitlist. It has no
+	 * customer until an offer for it is accepted.
+	 */
+	Appointment holdFreedSlot() {
+		Appointment hold = new Appointment();
+		hold.businessId = businessId;
+		hold.staffId = staffId;
+		hold.serviceId = serviceId;
+		hold.startAt = startAt;
+		hold.endAt = endAt;
+		hold.status = AppointmentStatus.HELD;
+		return hold;
+	}
+
+	boolean startsAfter(Instant instant) {
+		return startAt.isAfter(instant);
+	}
+
 	void cancel(Instant now) {
 		if (status != AppointmentStatus.BOOKED) {
 			throw new AppointmentNotCancellableException(id, status);
 		}
 		status = AppointmentStatus.CANCELLED;
 		cancelledAt = now;
+	}
+
+	AppointmentCancelled cancelledEvent(UUID holdId) {
+		return new AppointmentCancelled(id, businessId, staffId, serviceId, startAt, endAt, holdId);
 	}
 
 	AppointmentView toView() {
