@@ -9,6 +9,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import io.github.miraybozdogan.appointments.business.BusinessApi;
 import io.github.miraybozdogan.appointments.catalog.CatalogApi;
+import io.github.miraybozdogan.appointments.identity.IdentityApi;
 import io.github.miraybozdogan.appointments.staff.StaffApi;
 import io.github.miraybozdogan.appointments.staff.StaffNotFoundException;
 import io.github.miraybozdogan.appointments.staff.StaffView;
@@ -24,10 +25,13 @@ class StaffService implements StaffApi {
 
 	private final CatalogApi catalog;
 
-	StaffService(StaffMemberRepository staff, BusinessApi businesses, CatalogApi catalog) {
+	private final IdentityApi identity;
+
+	StaffService(StaffMemberRepository staff, BusinessApi businesses, CatalogApi catalog, IdentityApi identity) {
 		this.staff = staff;
 		this.businesses = businesses;
 		this.catalog = catalog;
+		this.identity = identity;
 	}
 
 	@Override
@@ -50,12 +54,14 @@ class StaffService implements StaffApi {
 	@Transactional
 	StaffView create(UUID businessId, CreateStaffRequest request) {
 		businesses.get(businessId);
+		identity.requireOwner(businessId);
 		StaffMember member = new StaffMember(businessId, request.displayName().trim());
 		return staff.save(member).toView();
 	}
 
 	@Transactional
 	StaffView assignServices(UUID businessId, UUID staffId, AssignServicesRequest request) {
+		identity.requireOwner(businessId);
 		StaffMember member = find(businessId, staffId);
 		// Every service must belong to the same business; otherwise CatalogApi throws 404.
 		request.serviceIds().forEach(serviceId -> catalog.get(businessId, serviceId));
@@ -65,6 +71,7 @@ class StaffService implements StaffApi {
 
 	@Transactional
 	List<WorkingInterval> replaceWorkingHours(UUID businessId, UUID staffId, WorkingHoursRequest request) {
+		identity.requireOwner(businessId);
 		StaffMember member = find(businessId, staffId);
 		List<WorkingInterval> intervals = request.intervals().stream()
 				.map(WorkingHoursRequest.Interval::toWorkingInterval)

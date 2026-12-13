@@ -31,7 +31,9 @@ Arrows point from a module to the modules it calls. There are no cycles.
 flowchart LR
     business --> identity
     catalog --> business
+    catalog --> identity
     staff --> business
+    staff --> identity
     staff --> catalog
     booking --> staff
     booking --> catalog
@@ -91,6 +93,12 @@ becomes bookable again.
 
 ## Cross-cutting rules
 
+- **Authentication.** Clients send a JWT access token from `POST /api/auth/login`
+  ([ADR 0006](adr/0006-jwt-access-tokens.md)). Reading a business, its services, staff,
+  working hours and free slots needs no token. Services check permissions themselves through
+  `IdentityApi`, before they change anything: creating a business needs a signed-in user, who
+  becomes its `OWNER`, and changing its services, staff and working hours needs its owner.
+  No valid token gives 401, a signed-in user without permission gets 403.
 - **Tenancy.** Business-scoped endpoints are under `/api/businesses/{businessId}/...`.
   Every request checks that the caller is a member of that business, and every query filters
   by `business_id`. Customers can only see their own appointments, waitlist entries and offers.

@@ -63,20 +63,29 @@ cd backend
 ### Try the waitlist
 
 Run these in a second terminal while the application is running. They use `curl`, `jq` and
-`uuidgen`. There is no authentication yet, so a customer is any UUID sent in the request.
+`uuidgen`. Managing a business needs its owner's access token. Customers do not sign in yet,
+so a customer is any UUID sent in the request.
 
 ```bash
 API=http://localhost:8080/api/businesses
 JSON='Content-Type: application/json'
 DAY=2027-01-05   # any future Tuesday
 
-BUSINESS=$(curl -s -X POST $API -H "$JSON" \
+# Sign up as the owner and log in; the token is valid for an hour
+curl -s -X POST http://localhost:8080/api/auth/register -H "$JSON" \
+  -d '{"email": "owner@example.com", "password": "demo-password", "fullName": "Demo Owner"}' | jq
+OWNER="Authorization: Bearer $(curl -s -X POST http://localhost:8080/api/auth/login -H "$JSON" \
+  -d '{"email": "owner@example.com", "password": "demo-password"}' | jq -r .accessToken)"
+
+BUSINESS=$(curl -s -X POST $API -H "$JSON" -H "$OWNER" \
   -d '{"name": "Demo Barber", "slug": "demo-barber", "timezone": "Europe/Istanbul"}' | jq -r .id)
-SERVICE=$(curl -s -X POST $API/$BUSINESS/services -H "$JSON" \
+SERVICE=$(curl -s -X POST $API/$BUSINESS/services -H "$JSON" -H "$OWNER" \
   -d '{"name": "Haircut", "durationMinutes": 30, "priceCents": 50000}' | jq -r .id)
-STAFF=$(curl -s -X POST $API/$BUSINESS/staff -H "$JSON" -d '{"displayName": "Ayse"}' | jq -r .id)
-curl -s -X PUT $API/$BUSINESS/staff/$STAFF/services -H "$JSON" -d "{\"serviceIds\": [\"$SERVICE\"]}" | jq
-curl -s -X PUT $API/$BUSINESS/staff/$STAFF/working-hours -H "$JSON" \
+STAFF=$(curl -s -X POST $API/$BUSINESS/staff -H "$JSON" -H "$OWNER" \
+  -d '{"displayName": "Ayse"}' | jq -r .id)
+curl -s -X PUT $API/$BUSINESS/staff/$STAFF/services -H "$JSON" -H "$OWNER" \
+  -d "{\"serviceIds\": [\"$SERVICE\"]}" | jq
+curl -s -X PUT $API/$BUSINESS/staff/$STAFF/working-hours -H "$JSON" -H "$OWNER" \
   -d '{"intervals": [{"dayOfWeek": "TUESDAY", "start": "09:00", "end": "17:00"}]}' | jq
 
 # Free start times on that day, in the business's time zone
@@ -100,8 +109,9 @@ curl -s -X POST $API/$BUSINESS/offers/$OFFER/accept | jq
 ```
 
 The appointment that held the slot is now `BOOKED` for the waitlisted customer. Running the
-script a second time fails at the first step because the slug `demo-barber` is taken; use
-another slug, or delete the data with `docker compose down -v` in `backend/`.
+script a second time fails when it creates the business, because the slug `demo-barber` is
+taken (signing up again only answers 409 and logging in still works); use another slug, or
+delete the data with `docker compose down -v` in `backend/`.
 
 ## Documentation
 

@@ -34,12 +34,15 @@ erDiagram
 |-----------------------|--------------------------------------------------------------------------------------|
 | `users`               | `id`, `email` (unique, ignoring case), `password_hash`, `full_name`, `phone`, `created_at` |
 | `business`            | `id`, `name`, `slug` (unique), `timezone` (IANA, e.g. `Europe/Istanbul`), `offer_ttl_minutes` (default 15) |
-| `business_membership` | `user_id`, `business_id`, `role` (`OWNER` / `STAFF`). PK `(user_id, business_id)`     |
+| `business_membership` | `user_id`, `business_id`, `role` (`OWNER` / `STAFF`), `created_at`. PK `(user_id, business_id)` |
 
 Customers are global users with no membership row. They can book at any business.
 
 Emails are stored in lower case, and a unique index on `lower(email)` allows one account per
 address. `password_hash` is a BCrypt hash (ADR 0006); the API never returns it.
+
+The user who creates a business gets an `OWNER` membership in the same transaction. `STAFF`
+memberships are not created yet: linking staff members to user accounts comes later.
 
 ### Catalog and staff
 

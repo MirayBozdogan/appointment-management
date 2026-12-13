@@ -1,0 +1,34 @@
+package io.github.miraybozdogan.appointments.identity;
+
+import java.util.UUID;
+
+/**
+ * Who is calling and what they may do. Services call it before they change anything, so that
+ * every rule is visible in the code that it protects.
+ * <p>
+ * The exceptions are Spring Security's own: it answers 401 when nobody is signed in and 403
+ * when the signed-in user may not do something.
+ */
+public interface IdentityApi {
+
+	/**
+	 * @return the id of the signed-in user
+	 * @throws org.springframework.security.authentication.AuthenticationCredentialsNotFoundException
+	 *         if the request has no valid access token
+	 */
+	UUID currentUserId();
+
+	/**
+	 * Makes a user the owner of a business that was just created, in the caller's transaction.
+	 */
+	void addOwner(UUID businessId, UUID userId);
+
+	/**
+	 * @throws org.springframework.security.access.AccessDeniedException if the signed-in user
+	 *         does not own the business (or the business does not exist)
+	 * @throws org.springframework.security.authentication.AuthenticationCredentialsNotFoundException
+	 *         if nobody is signed in
+	 */
+	void requireOwner(UUID businessId);
+
+}

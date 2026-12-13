@@ -12,16 +12,21 @@ import java.time.format.DateTimeFormatter;
 import java.time.zone.ZoneOffsetTransition;
 import java.util.UUID;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 
+import io.github.miraybozdogan.appointments.TestUsers;
 import io.github.miraybozdogan.appointments.TestcontainersConfiguration;
 
 @Import(TestcontainersConfiguration.class)
@@ -36,6 +41,20 @@ class AvailabilityApiTests {
 
 	@Autowired
 	MockMvcTester mvc;
+
+	@Autowired
+	JdbcClient jdbc;
+
+	@Autowired
+	JwtEncoder jwtEncoder;
+
+	/** Owns the businesses that the tests create. */
+	String owner;
+
+	@BeforeEach
+	void signIn() {
+		owner = new TestUsers(jdbc, jwtEncoder).newUser();
+	}
 
 	@Test
 	void listsStartTimesWhereTheWholeServiceFitsInWorkingHours() {
@@ -171,11 +190,13 @@ class AvailabilityApiTests {
 	}
 
 	private MvcTestResult post(String uri, String json) {
-		return mvc.post().uri(uri).contentType(MediaType.APPLICATION_JSON).content(json).exchange();
+		return mvc.post().uri(uri).header(HttpHeaders.AUTHORIZATION, owner)
+				.contentType(MediaType.APPLICATION_JSON).content(json).exchange();
 	}
 
 	private void put(String uri, String json) {
-		assertThat(mvc.put().uri(uri).contentType(MediaType.APPLICATION_JSON).content(json)).hasStatusOk();
+		assertThat(mvc.put().uri(uri).header(HttpHeaders.AUTHORIZATION, owner)
+				.contentType(MediaType.APPLICATION_JSON).content(json)).hasStatusOk();
 	}
 
 	private static String id(MvcTestResult result) {

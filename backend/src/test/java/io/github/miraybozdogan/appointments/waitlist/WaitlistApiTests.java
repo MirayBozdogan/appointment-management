@@ -12,11 +12,15 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 
+import io.github.miraybozdogan.appointments.TestUsers;
 import io.github.miraybozdogan.appointments.TestcontainersConfiguration;
 
 @Import(TestcontainersConfiguration.class)
@@ -35,6 +39,15 @@ class WaitlistApiTests {
 	@Autowired
 	MockMvcTester mvc;
 
+	@Autowired
+	JdbcClient jdbc;
+
+	@Autowired
+	JwtEncoder jwtEncoder;
+
+	/** Owns the businesses that the tests create. */
+	String owner;
+
 	String businessId;
 
 	String serviceId;
@@ -45,6 +58,7 @@ class WaitlistApiTests {
 
 	@BeforeEach
 	void setUp() {
+		owner = new TestUsers(jdbc, jwtEncoder).newUser();
 		String slug = "waitlist-" + UUID.randomUUID().toString().substring(0, 8);
 		businessId = id(post("/api/businesses", """
 				{"name": "Test", "slug": "%s", "timezone": "Europe/Istanbul"}
@@ -56,6 +70,7 @@ class WaitlistApiTests {
 				{"displayName": "Ayşe"}
 				"""));
 		assertThat(mvc.put().uri("/api/businesses/{b}/staff/{s}/services", businessId, staffId)
+				.header(HttpHeaders.AUTHORIZATION, owner)
 				.contentType(MediaType.APPLICATION_JSON).content("""
 						{"serviceIds": ["%s"]}
 						""".formatted(serviceId))).hasStatusOk();
@@ -137,7 +152,8 @@ class WaitlistApiTests {
 	}
 
 	private MvcTestResult post(String uri, String json) {
-		return mvc.post().uri(uri).contentType(MediaType.APPLICATION_JSON).content(json).exchange();
+		return mvc.post().uri(uri).header(HttpHeaders.AUTHORIZATION, owner)
+				.contentType(MediaType.APPLICATION_JSON).content(json).exchange();
 	}
 
 	private static String id(MvcTestResult result) {

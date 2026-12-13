@@ -10,11 +10,15 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 
+import io.github.miraybozdogan.appointments.TestUsers;
 import io.github.miraybozdogan.appointments.TestcontainersConfiguration;
 
 @Import(TestcontainersConfiguration.class)
@@ -25,10 +29,22 @@ class CatalogApiTests {
 	@Autowired
 	MockMvcTester mvc;
 
+	@Autowired
+	JdbcClient jdbc;
+
+	@Autowired
+	JwtEncoder jwtEncoder;
+
+	TestUsers users;
+
+	String owner;
+
 	String businessId;
 
 	@BeforeEach
 	void createBusiness() {
+		users = new TestUsers(jdbc, jwtEncoder);
+		owner = users.newUser();
 		businessId = createBusiness("salon");
 	}
 
@@ -64,11 +80,9 @@ class CatalogApiTests {
 				{"name": "Fön", "durationMinutes": 20, "priceCents": 20000}
 				"""));
 
-		assertThat(mvc.put().uri("/api/businesses/{b}/services/{s}", businessId, serviceId)
-				.contentType(MediaType.APPLICATION_JSON)
-				.content("""
-						{"name": "Fön", "durationMinutes": 25, "priceCents": 25000, "active": false}
-						"""))
+		assertThat(updateService(owner, serviceId, """
+				{"name": "Fön", "durationMinutes": 25, "priceCents": 25000, "active": false}
+				"""))
 				.hasStatusOk()
 				.bodyJson()
 				.extractingPath("$.active").isEqualTo(false);
@@ -83,6 +97,26 @@ class CatalogApiTests {
 
 		assertThat(mvc.get().uri("/api/businesses/{b}/services/{s}", businessId, serviceId))
 				.hasStatus(HttpStatus.NOT_FOUND);
+	}
+
+	@Test
+	void onlyTheOwnerManagesServices() {
+		String json = """
+				{"name": "Masaj", "durationMinutes": 60, "priceCents": 80000}
+				""";
+		String serviceId = id(createService(businessId, json));
+		String stranger = users.newUser();
+
+		assertThat(createService(stranger, businessId, json)).hasStatus(HttpStatus.FORBIDDEN);
+		assertThat(updateService(stranger, serviceId, json)).hasStatus(HttpStatus.FORBIDDEN);
+		assertThat(createService(null, businessId, json)).hasStatus(HttpStatus.UNAUTHORIZED);
+		assertThat(updateService(null, serviceId, json)).hasStatus(HttpStatus.UNAUTHORIZED);
+
+		// Anyone may read the catalog, signed in or not.
+		assertThat(mvc.get().uri("/api/businesses/{id}/services", businessId))
+				.hasStatusOk()
+				.bodyJson()
+				.extractingPath("$[*].name").asArray().containsExactly("Masaj");
 	}
 
 	@Test
@@ -102,6 +136,7 @@ class CatalogApiTests {
 	private String createBusiness(String prefix) {
 		String slug = prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
 		return id(mvc.post().uri("/api/businesses")
+				.header(HttpHeaders.AUTHORIZATION, owner)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("""
 						{"name": "Test", "slug": "%s", "timezone": "Europe/Istanbul"}
@@ -110,10 +145,23 @@ class CatalogApiTests {
 	}
 
 	private MvcTestResult createService(String businessId, String json) {
-		return mvc.post().uri("/api/businesses/{id}/services", businessId)
-				.contentType(MediaType.APPLICATION_JSON)
-				.content(json)
-				.exchange();
+		return createService(owner, businessId, json);
+	}
+
+	private MvcTestResult createService(String token, String businessId, String json) {
+		return send(mvc.post().uri("/api/businesses/{id}/services", businessId), token, json);
+	}
+
+	private MvcTestResult updateService(String token, String serviceId, String json) {
+		return send(mvc.put().uri("/api/businesses/{b}/services/{s}", businessId, serviceId), token, json);
+	}
+
+	/** @param token the Authorization header value, or null to send none */
+	private static MvcTestResult send(MockMvcTester.MockMvcRequestBuilder request, String token, String json) {
+		if (token != null) {
+			request.header(HttpHeaders.AUTHORIZATION, token);
+		}
+		return request.contentType(MediaType.APPLICATION_JSON).content(json).exchange();
 	}
 
 	private static String id(MvcTestResult result) {

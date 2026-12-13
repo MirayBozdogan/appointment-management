@@ -10,6 +10,7 @@ import org.springframework.transaction.annotation.Transactional;
 import io.github.miraybozdogan.appointments.business.BusinessApi;
 import io.github.miraybozdogan.appointments.business.BusinessNotFoundException;
 import io.github.miraybozdogan.appointments.business.BusinessView;
+import io.github.miraybozdogan.appointments.identity.IdentityApi;
 
 @Service
 @Transactional(readOnly = true)
@@ -17,8 +18,11 @@ class BusinessService implements BusinessApi {
 
 	private final BusinessRepository businesses;
 
-	BusinessService(BusinessRepository businesses) {
+	private final IdentityApi identity;
+
+	BusinessService(BusinessRepository businesses, IdentityApi identity) {
 		this.businesses = businesses;
+		this.identity = identity;
 	}
 
 	@Override
@@ -30,6 +34,7 @@ class BusinessService implements BusinessApi {
 
 	@Transactional
 	BusinessView create(CreateBusinessRequest request) {
+		UUID ownerId = identity.currentUserId();
 		ZoneId timezone = parseTimezone(request.timezone());
 		if (businesses.existsBySlug(request.slug())) {
 			throw new SlugAlreadyTakenException(request.slug());
@@ -38,8 +43,10 @@ class BusinessService implements BusinessApi {
 				? request.offerTtlMinutes()
 				: Business.DEFAULT_OFFER_TTL_MINUTES;
 
-		Business business = new Business(request.name().trim(), request.slug(), timezone, offerTtl);
-		return businesses.save(business).toView();
+		BusinessView created = businesses.save(
+				new Business(request.name().trim(), request.slug(), timezone, offerTtl)).toView();
+		identity.addOwner(created.id(), ownerId);
+		return created;
 	}
 
 	private static ZoneId parseTimezone(String value) {

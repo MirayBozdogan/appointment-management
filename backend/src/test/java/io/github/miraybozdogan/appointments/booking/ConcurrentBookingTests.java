@@ -33,7 +33,9 @@ import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.oauth2.jwt.JwtEncoder;
 
+import io.github.miraybozdogan.appointments.TestUsers;
 import io.github.miraybozdogan.appointments.TestcontainersConfiguration;
 
 /**
@@ -56,6 +58,12 @@ class ConcurrentBookingTests {
 	@Autowired
 	DataSource dataSource;
 
+	@Autowired
+	JwtEncoder jwtEncoder;
+
+	/** Owns the businesses that the tests create. */
+	String owner;
+
 	final HttpClient http = HttpClient.newHttpClient();
 
 	String businessId;
@@ -66,6 +74,7 @@ class ConcurrentBookingTests {
 
 	@BeforeEach
 	void setUp() throws Exception {
+		owner = new TestUsers(jdbc, jwtEncoder).newUser();
 		businessId = createBusiness();
 		serviceId = id(send("POST", "/api/businesses/" + businessId + "/services", """
 				{"name": "Saç kesimi", "durationMinutes": 30, "priceCents": 50000}
@@ -186,6 +195,7 @@ class ConcurrentBookingTests {
 	private HttpResponse<String> send(String method, String path, String json) throws Exception {
 		HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
 				.header("Content-Type", "application/json")
+				.header("Authorization", owner)
 				.method(method, HttpRequest.BodyPublishers.ofString(json))
 				.build();
 		return http.send(request, HttpResponse.BodyHandlers.ofString());

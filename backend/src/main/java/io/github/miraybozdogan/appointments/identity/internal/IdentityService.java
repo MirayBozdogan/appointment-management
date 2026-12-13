@@ -1,0 +1,54 @@
+package io.github.miraybozdogan.appointments.identity.internal;
+
+import java.util.UUID;
+
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import io.github.miraybozdogan.appointments.identity.IdentityApi;
+
+@Service
+@Transactional(readOnly = true)
+class IdentityService implements IdentityApi {
+
+	private final UserRepository users;
+
+	private final BusinessMembershipRepository memberships;
+
+	IdentityService(UserRepository users, BusinessMembershipRepository memberships) {
+		this.users = users;
+		this.memberships = memberships;
+	}
+
+	@Override
+	public UUID currentUserId() {
+		// Spring Security has already checked the token's signature, expiry and issuer.
+		if (SecurityContextHolder.getContext().getAuthentication() instanceof JwtAuthenticationToken token) {
+			return UUID.fromString(token.getToken().getSubject());
+		}
+		throw new AuthenticationCredentialsNotFoundException("Sign in to do this");
+	}
+
+	@Override
+	@Transactional
+	public void addOwner(UUID businessId, UUID userId) {
+		// A valid token can outlive its account, for example after a database reset.
+		if (!users.existsById(userId)) {
+			throw new UnknownUserException();
+		}
+		memberships.save(new BusinessMembership(userId, businessId, MembershipRole.OWNER));
+	}
+
+	@Override
+	public void requireOwner(UUID businessId) {
+		MembershipId id = new MembershipId(currentUserId(), businessId);
+		if (!memberships.existsByIdAndRole(id, MembershipRole.OWNER)) {
+			throw new AccessDeniedException("Only the owner of this business can do this");
+		}
+	}
+
+}

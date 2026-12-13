@@ -21,13 +21,16 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 
+import io.github.miraybozdogan.appointments.TestUsers;
 import io.github.miraybozdogan.appointments.TestcontainersConfiguration;
 
 /**
@@ -51,6 +54,12 @@ class WaitlistOfferTests {
 	@Autowired
 	JdbcClient jdbc;
 
+	@Autowired
+	JwtEncoder jwtEncoder;
+
+	/** Owns the businesses that the tests create. */
+	String owner;
+
 	String businessId;
 
 	String serviceId;
@@ -59,6 +68,7 @@ class WaitlistOfferTests {
 
 	@BeforeEach
 	void setUp() {
+		owner = new TestUsers(jdbc, jwtEncoder).newUser();
 		String slug = "offer-" + UUID.randomUUID().toString().substring(0, 8);
 		businessId = id(post("/api/businesses", """
 				{"name": "Test", "slug": "%s", "timezone": "Europe/Istanbul"}
@@ -361,11 +371,13 @@ class WaitlistOfferTests {
 	}
 
 	private MvcTestResult post(String uri, String json) {
-		return mvc.post().uri(uri).contentType(MediaType.APPLICATION_JSON).content(json).exchange();
+		return mvc.post().uri(uri).header(HttpHeaders.AUTHORIZATION, owner)
+				.contentType(MediaType.APPLICATION_JSON).content(json).exchange();
 	}
 
 	private void put(String uri, String json) {
-		assertThat(mvc.put().uri(uri).contentType(MediaType.APPLICATION_JSON).content(json)).hasStatusOk();
+		assertThat(mvc.put().uri(uri).header(HttpHeaders.AUTHORIZATION, owner)
+				.contentType(MediaType.APPLICATION_JSON).content(json)).hasStatusOk();
 	}
 
 	private static String id(MvcTestResult result) {

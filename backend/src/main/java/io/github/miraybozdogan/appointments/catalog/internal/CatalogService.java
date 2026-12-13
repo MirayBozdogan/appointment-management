@@ -10,6 +10,7 @@ import io.github.miraybozdogan.appointments.business.BusinessApi;
 import io.github.miraybozdogan.appointments.catalog.CatalogApi;
 import io.github.miraybozdogan.appointments.catalog.ServiceNotFoundException;
 import io.github.miraybozdogan.appointments.catalog.ServiceView;
+import io.github.miraybozdogan.appointments.identity.IdentityApi;
 
 @Service
 @Transactional(readOnly = true)
@@ -19,9 +20,12 @@ class CatalogService implements CatalogApi {
 
 	private final BusinessApi businesses;
 
-	CatalogService(ServiceOfferingRepository services, BusinessApi businesses) {
+	private final IdentityApi identity;
+
+	CatalogService(ServiceOfferingRepository services, BusinessApi businesses, IdentityApi identity) {
 		this.services = services;
 		this.businesses = businesses;
+		this.identity = identity;
 	}
 
 	@Override
@@ -39,6 +43,7 @@ class CatalogService implements CatalogApi {
 	@Transactional
 	ServiceView create(UUID businessId, ServiceRequest request) {
 		businesses.get(businessId);
+		identity.requireOwner(businessId);
 		String name = request.name().trim();
 		if (services.existsByBusinessIdAndNameIgnoreCase(businessId, name)) {
 			throw new ServiceNameTakenException(name);
@@ -50,6 +55,7 @@ class CatalogService implements CatalogApi {
 
 	@Transactional
 	ServiceView update(UUID businessId, UUID serviceId, ServiceRequest request) {
+		identity.requireOwner(businessId);
 		ServiceOffering service = find(businessId, serviceId);
 		String name = request.name().trim();
 		if (services.existsByBusinessIdAndNameIgnoreCaseAndIdNot(businessId, name, serviceId)) {
