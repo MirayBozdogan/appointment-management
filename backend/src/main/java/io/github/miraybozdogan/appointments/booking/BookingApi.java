@@ -1,6 +1,7 @@
 package io.github.miraybozdogan.appointments.booking;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
 
@@ -22,6 +23,12 @@ public interface BookingApi {
 	 * @throws AppointmentNotFoundException if the business has no appointment with this id
 	 */
 	AppointmentView get(UUID businessId, UUID appointmentId);
+
+	/**
+	 * The appointments with these ids, at any business, in no particular order. Ids that do
+	 * not exist are left out.
+	 */
+	List<AppointmentView> getAll(Collection<UUID> appointmentIds);
 
 	/**
 	 * Releases a held slot that no waitlist entry took, so it can be booked again.

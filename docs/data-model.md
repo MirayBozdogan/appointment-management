@@ -97,6 +97,7 @@ A hold is only created when the cancelled appointment has not started yet.
 
 - `customer_id` references `users`; the API sets it to the signed-in user who joins.
 - At most one `ACTIVE` entry per `(business_id, customer_id, service_id)` (partial unique index).
+- Index on `(customer_id, created_at)` for the customer's own list.
 
 `offer`: `id`, `waitlist_entry_id`, `hold_appointment_id`, `status`, `offered_at`,
 `expires_at`, `responded_at`
@@ -104,6 +105,7 @@ A hold is only created when the cancelled appointment has not started yet.
 - At most one `PENDING` offer per hold (partial unique index on `hold_appointment_id`).
 - The same entry is never offered the same hold twice (unique `(hold_appointment_id, waitlist_entry_id)`).
 - Index on `expires_at` where `status = 'PENDING'` for the expiry job.
+- Index on `waitlist_entry_id` for the customer's own list of offers.
 - `expires_at` is `offered_at` plus the business's `offer_ttl_minutes`, but never later than
   the start of the held slot.
 - `responded_at` is set when the customer accepts or declines. It stays null for an expired offer.

@@ -1,6 +1,7 @@
 package io.github.miraybozdogan.appointments.waitlist.internal;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -33,6 +34,8 @@ interface OfferRepository extends JpaRepository<Offer, UUID> {
 	int answerIfPending(UUID id, OfferStatus status, Instant now);
 
 	boolean existsByHoldAppointmentIdAndStatus(UUID holdAppointmentId, OfferStatus status);
+
+	List<Offer> findByWaitlistEntryIdInOrderByOfferedAtDesc(Collection<UUID> waitlistEntryIds);
 
 	/**
 	 * Locks up to {@code limit} pending offers whose deadline has passed, earliest deadline

@@ -177,6 +177,23 @@ class BookingApiTests {
 	}
 
 	@Test
+	void listsTheSignedInCustomersOwnAppointmentsNewestFirst() {
+		String morning = TestApi.id(book(at("10:00")));
+		book(at("12:00"));
+		assertThat(bookAs(api.users().newUser(), at("14:00"))).hasStatus(HttpStatus.CREATED);
+		assertThat(cancel(customer, morning)).hasStatusOk();
+
+		MvcTestResult mine = api.get(customer, "/api/me/appointments");
+		assertThat(mine).hasStatusOk().bodyJson().extractingPath("$[*].startAt").asArray()
+				.containsExactly(at("12:00").toInstant().toString(), at("10:00").toInstant().toString());
+		assertThat(mine).bodyJson().extractingPath("$[*].status").asArray().containsExactly("BOOKED", "CANCELLED");
+
+		assertThat(api.get(api.users().newUser(), "/api/me/appointments")).hasStatusOk()
+				.bodyJson().extractingPath("$").asArray().isEmpty();
+		assertThat(api.get(null, "/api/me/appointments")).hasStatus(HttpStatus.UNAUTHORIZED);
+	}
+
+	@Test
 	void doesNotExposeAppointmentsOfAnotherBusiness() {
 		String appointmentId = TestApi.id(book(at("12:00")));
 		Business other = api.business("Europe/Istanbul");

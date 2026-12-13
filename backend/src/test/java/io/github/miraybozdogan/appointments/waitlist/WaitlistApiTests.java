@@ -134,6 +134,21 @@ class WaitlistApiTests {
 	}
 
 	@Test
+	void listsTheSignedInCustomersOwnEntriesNewestFirst() {
+		String first = TestApi.id(join(customer, null, FROM, TO));
+		assertThat(cancel(customer, first)).hasStatusOk();
+		String second = TestApi.id(join(customer, staffId, FROM, TO));
+		assertThat(join(api.users().newUser(), null, FROM, TO)).hasStatus(HttpStatus.CREATED);
+
+		MvcTestResult mine = api.get(customer, "/api/me/waitlist");
+		assertThat(mine).hasStatusOk().bodyJson().extractingPath("$[*].id").asArray()
+				.containsExactly(second, first);
+		assertThat(mine).bodyJson().extractingPath("$[*].status").asArray().containsExactly("ACTIVE", "CANCELLED");
+
+		assertThat(api.get(null, "/api/me/waitlist")).hasStatus(HttpStatus.UNAUTHORIZED);
+	}
+
+	@Test
 	void doesNotExposeEntriesOfAnotherBusiness() {
 		String entryId = TestApi.id(join(customer, null, FROM, TO));
 		Business other = api.business("Europe/Istanbul");

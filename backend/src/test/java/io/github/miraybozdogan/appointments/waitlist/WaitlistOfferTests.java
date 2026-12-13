@@ -224,6 +224,32 @@ class WaitlistOfferTests {
 	}
 
 	@Test
+	void theCustomerSeesTheirOffersWithTheSlotTheyOffer() {
+		String appointmentId = book(at("11:00"));
+		join(null, at("10:00"), at("12:00"));
+		cancel(appointmentId);
+		OfferRow offer = awaitOffers(1).getFirst();
+
+		// The customer cannot read the held appointment itself, so the offer carries the slot.
+		MvcTestResult mine = api.get(customerOf(offer), "/api/me/offers");
+		assertThat(mine).hasStatusOk().bodyJson().extractingPath("$[*].id").asArray()
+				.containsExactly(offer.id().toString());
+		assertThat(mine).bodyJson().extractingPath("$[0].businessId").isEqualTo(businessId);
+		assertThat(mine).bodyJson().extractingPath("$[0].staffId").isEqualTo(staffId);
+		assertThat(mine).bodyJson().extractingPath("$[0].startAt").isEqualTo(at("11:00").toInstant().toString());
+		assertThat(mine).bodyJson().extractingPath("$[0].status").isEqualTo("PENDING");
+
+		assertThat(answer(offer, "decline")).hasStatusOk()
+				.bodyJson().extractingPath("$.startAt").isEqualTo(at("11:00").toInstant().toString());
+		assertThat(api.get(customerOf(offer), "/api/me/offers")).hasStatusOk()
+				.bodyJson().extractingPath("$[*].status").asArray().containsExactly("DECLINED");
+
+		assertThat(api.get(booker, "/api/me/offers")).hasStatusOk()
+				.bodyJson().extractingPath("$").asArray().isEmpty();
+		assertThat(api.get(null, "/api/me/offers")).hasStatus(HttpStatus.UNAUTHORIZED);
+	}
+
+	@Test
 	void onlyTheCustomerSeesAndAnswersTheirOffer() {
 		String appointmentId = book(at("11:00"));
 		join(null, at("10:00"), at("12:00"));

@@ -104,12 +104,14 @@ curl -s -X POST $API/$BUSINESS/waitlist -H "$JSON" -H "$ZEYNEP" \
 curl -s -X POST $API/$BUSINESS/appointments/$APPOINTMENT/cancel -H "$ALI" | jq
 ```
 
-The freed 10:00 slot is now held and offered to Zeynep for 15 minutes. No endpoint lists a
-customer's offers yet, so read the offer id from the database, then accept it as Zeynep:
+The freed 10:00 slot is now held and offered to Zeynep for 15 minutes. She finds the offer,
+with the slot it is for, in her own list and accepts it:
 
 ```bash
-OFFER=$(cd backend && docker compose exec -T postgres psql -U appointments -tAc "SELECT id FROM offer WHERE status = 'PENDING'")
+curl -s http://localhost:8080/api/me/offers -H "$ZEYNEP" | jq
+OFFER=$(curl -s http://localhost:8080/api/me/offers -H "$ZEYNEP" | jq -r '.[] | select(.status == "PENDING") | .id')
 curl -s -X POST $API/$BUSINESS/offers/$OFFER/accept -H "$ZEYNEP" | jq
+curl -s http://localhost:8080/api/me/appointments -H "$ZEYNEP" | jq
 ```
 
 The appointment that held the slot is now `BOOKED` for Zeynep. Running the script a second
@@ -131,7 +133,8 @@ holds made-up customer ids that the new schema rejects.
 - [x] Businesses, services, staff and working hours
 - [x] Availability and booking with database-level conflict prevention
 - [x] Cancellation, waitlist and time-limited offers
-- [ ] Authentication, roles and per-business access control
+- [x] Authentication (JWT), business owners and access to one's own bookings
+- [ ] Staff accounts (`STAFF` role)
 - [ ] Next.js customer booking flow and business dashboard
 - [ ] Notifications via RabbitMQ with a transactional outbox
 - [ ] Docker images and deployment

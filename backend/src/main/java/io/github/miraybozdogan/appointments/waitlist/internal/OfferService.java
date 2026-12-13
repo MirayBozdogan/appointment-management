@@ -4,8 +4,11 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import org.springframework.modulith.events.ApplicationModuleListener;
 import org.springframework.stereotype.Service;
@@ -49,7 +52,23 @@ class OfferService {
 	}
 
 	OfferView get(UUID businessId, UUID offerId) {
-		return find(businessId, offerId).toView();
+		Offer offer = find(businessId, offerId);
+		return offer.toView(booking.get(businessId, offer.holdAppointmentId()));
+	}
+
+	/** Two queries for the offers and one for their slots, however many offers there are. */
+	List<OfferView> listForCurrentUser() {
+		List<UUID> entryIds = entries.findByCustomerIdOrderByCreatedAtDesc(identity.currentUserId()).stream()
+				.map(entry -> entry.toView().id())
+				.toList();
+		if (entryIds.isEmpty()) {
+			return List.of();
+		}
+		List<Offer> found = offers.findByWaitlistEntryIdInOrderByOfferedAtDesc(entryIds);
+		Map<UUID, AppointmentView> slots = booking.getAll(found.stream().map(Offer::holdAppointmentId).toList())
+				.stream()
+				.collect(Collectors.toMap(AppointmentView::id, Function.identity()));
+		return found.stream().map(offer -> offer.toView(slots.get(offer.holdAppointmentId()))).toList();
 	}
 
 	/**
@@ -58,7 +77,7 @@ class OfferService {
 	 */
 	@Transactional
 	OfferView accept(UUID businessId, UUID offerId) {
-		OfferView offer = find(businessId, offerId).toView();
+		Offer offer = find(businessId, offerId);
 		// Clears the persistence context, so the entry is loaded after it.
 		answer(offerId, OfferStatus.ACCEPTED);
 
@@ -79,7 +98,7 @@ class OfferService {
 	 */
 	@Transactional
 	OfferView decline(UUID businessId, UUID offerId) {
-		OfferView offer = find(businessId, offerId).toView();
+		Offer offer = find(businessId, offerId);
 		answer(offerId, OfferStatus.DECLINED);
 
 		offerNextOrRelease(businessId, offer.holdAppointmentId());

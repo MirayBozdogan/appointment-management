@@ -1,6 +1,7 @@
 package io.github.miraybozdogan.appointments.waitlist.internal;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -10,6 +11,8 @@ import org.springframework.data.jpa.repository.Query;
 interface WaitlistEntryRepository extends JpaRepository<WaitlistEntry, UUID> {
 
 	Optional<WaitlistEntry> findByIdAndBusinessIdAndCustomerId(UUID id, UUID businessId, UUID customerId);
+
+	List<WaitlistEntry> findByCustomerIdOrderByCreatedAtDesc(UUID customerId);
 
 	boolean existsByBusinessIdAndCustomerIdAndServiceIdAndStatus(UUID businessId, UUID customerId, UUID serviceId,
 			WaitlistEntryStatus status);

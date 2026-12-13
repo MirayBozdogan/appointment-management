@@ -5,6 +5,8 @@ import java.util.UUID;
 
 import org.hibernate.annotations.UuidGenerator;
 
+import io.github.miraybozdogan.appointments.booking.AppointmentView;
+
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -57,8 +59,18 @@ class Offer {
 		return offer;
 	}
 
-	OfferView toView() {
-		return new OfferView(id, waitlistEntryId, holdAppointmentId, status, offeredAt, expiresAt, respondedAt);
+	UUID waitlistEntryId() {
+		return waitlistEntryId;
+	}
+
+	UUID holdAppointmentId() {
+		return holdAppointmentId;
+	}
+
+	/** @param slot the held appointment this offer is for */
+	OfferView toView(AppointmentView slot) {
+		return new OfferView(id, slot.businessId(), waitlistEntryId, holdAppointmentId, slot.serviceId(),
+				slot.staffId(), slot.startAt(), slot.endAt(), status, offeredAt, expiresAt, respondedAt);
 	}
 
 }

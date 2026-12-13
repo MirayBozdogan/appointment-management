@@ -2,6 +2,7 @@ package io.github.miraybozdogan.appointments.waitlist.internal;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 import org.springframework.stereotype.Service;
@@ -42,6 +43,12 @@ class WaitlistService {
 
 	WaitlistEntryView get(UUID businessId, UUID entryId) {
 		return find(businessId, entryId).toView();
+	}
+
+	List<WaitlistEntryView> listForCurrentUser() {
+		return entries.findByCustomerIdOrderByCreatedAtDesc(identity.currentUserId()).stream()
+				.map(WaitlistEntry::toView)
+				.toList();
 	}
 
 	/** Puts the signed-in user on the waitlist. */

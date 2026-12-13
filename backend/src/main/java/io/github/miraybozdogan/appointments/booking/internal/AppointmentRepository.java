@@ -15,6 +15,8 @@ interface AppointmentRepository extends JpaRepository<Appointment, UUID> {
 
 	Optional<Appointment> findByIdAndBusinessId(UUID id, UUID businessId);
 
+	List<Appointment> findByCustomerIdOrderByStartAtDesc(UUID customerId);
+
 	// Two intervals overlap when each one starts before the other ends.
 	@Query("""
 			select a from Appointment a

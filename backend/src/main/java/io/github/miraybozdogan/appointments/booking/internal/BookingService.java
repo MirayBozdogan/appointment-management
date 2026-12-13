@@ -6,6 +6,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.Collection;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
@@ -74,8 +75,19 @@ class BookingService implements BookingApi {
 		return find(businessId, appointmentId).toView();
 	}
 
+	@Override
+	public List<AppointmentView> getAll(Collection<UUID> appointmentIds) {
+		return appointments.findAllById(appointmentIds).stream().map(Appointment::toView).toList();
+	}
+
 	AppointmentView getForCurrentUser(UUID businessId, UUID appointmentId) {
 		return findForCurrentUser(businessId, appointmentId).toView();
+	}
+
+	List<AppointmentView> listForCurrentUser() {
+		return appointments.findByCustomerIdOrderByStartAtDesc(identity.currentUserId()).stream()
+				.map(Appointment::toView)
+				.toList();
 	}
 
 	/** Books for the signed-in user. */

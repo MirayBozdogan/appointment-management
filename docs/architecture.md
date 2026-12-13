@@ -87,6 +87,9 @@ becomes bookable again.
 
 - The `AppointmentCancelled` listener runs asynchronously after the cancellation commits, in
   its own transaction.
+- The customer finds the offer in `GET /api/me/offers`. Each offer carries the slot it is for
+  (business, service, staff member, start and end), because the held appointment belongs to
+  no customer and only the business's owner can read it.
 - Customers answer with `POST /api/businesses/{businessId}/offers/{offerId}/accept` or
   `.../decline`. Each answer is one conditional update on the offer row (ADR 0003).
 - A scheduled job (`OfferExpiryScheduler`, every 5 seconds) locks overdue `PENDING` offers
@@ -106,6 +109,8 @@ becomes bookable again.
   every query filters by `business_id`. An appointment can be seen and cancelled by its
   customer and by the business's owner; a waitlist entry or an offer only by its customer.
   For anyone else these answer 404, as if they did not exist, so ids reveal nothing.
+  Customers list their own, across all businesses and newest first, at
+  `GET /api/me/appointments`, `/api/me/waitlist` and `/api/me/offers`.
 - **Roles.** `CUSTOMER` (any signed-in user), `STAFF` and `OWNER` (per business, via
   `business_membership`).
 - **Traceability.** Cancellation, offer creation, acceptance, decline and expiry are written to
