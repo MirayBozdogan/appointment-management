@@ -69,7 +69,8 @@ class WaitlistService {
 		}
 		WaitlistEntry entry = WaitlistEntry.join(businessId, request.customerId(), service.id(),
 				request.preferredStaffId(), from, to);
-		return entries.save(entry).toView();
+		// Flush now: created_at is only filled in when the row is inserted.
+		return entries.saveAndFlush(entry).toView();
 	}
 
 	@Transactional

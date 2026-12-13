@@ -69,6 +69,7 @@ class WaitlistApiTests {
 		assertThat(result).hasStatus(HttpStatus.CREATED);
 		assertThat(result).bodyJson().extractingPath("$.status").isEqualTo("ACTIVE");
 		assertThat(result).bodyJson().extractingPath("$.desiredFrom").isEqualTo(FROM.toInstant().toString());
+		assertThat(result).bodyJson().extractingPath("$.createdAt").isNotNull();
 		assertThat(mvc.get().uri("/api/businesses/{b}/waitlist/{e}", businessId, id(result))).hasStatusOk();
 	}
 
