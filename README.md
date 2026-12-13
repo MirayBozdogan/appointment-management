@@ -38,6 +38,71 @@ Most booking apps are CRUD. This one focuses on the parts that are easy to get w
 | CI        | GitHub Actions                                           |
 | Later     | RabbitMQ (transactional outbox), Docker images           |
 
+## Running locally
+
+You need Java 21 and a running Docker (for example Docker Desktop). Commands are run from the
+repository root.
+
+```bash
+cd backend
+./mvnw spring-boot:run
+```
+
+On startup Spring Boot starts PostgreSQL from `backend/compose.yaml` (on port 5433), Flyway
+creates the schema, and the API listens on `http://localhost:8080`
+(`curl localhost:8080/actuator/health` returns `UP`). Stopping the application also stops the
+database. Its data is kept in a Docker volume; `docker compose down -v` in `backend/` deletes it.
+
+Run all tests. They start their own PostgreSQL with Testcontainers, so Docker is needed here too:
+
+```bash
+cd backend
+./mvnw verify
+```
+
+### Try the waitlist
+
+Run these in a second terminal while the application is running. They use `curl`, `jq` and
+`uuidgen`. There is no authentication yet, so a customer is any UUID sent in the request.
+
+```bash
+API=http://localhost:8080/api/businesses
+JSON='Content-Type: application/json'
+DAY=2027-01-05   # any future Tuesday
+
+BUSINESS=$(curl -s -X POST $API -H "$JSON" \
+  -d '{"name": "Demo Barber", "slug": "demo-barber", "timezone": "Europe/Istanbul"}' | jq -r .id)
+SERVICE=$(curl -s -X POST $API/$BUSINESS/services -H "$JSON" \
+  -d '{"name": "Haircut", "durationMinutes": 30, "priceCents": 50000}' | jq -r .id)
+STAFF=$(curl -s -X POST $API/$BUSINESS/staff -H "$JSON" -d '{"displayName": "Ayse"}' | jq -r .id)
+curl -s -X PUT $API/$BUSINESS/staff/$STAFF/services -H "$JSON" -d "{\"serviceIds\": [\"$SERVICE\"]}" | jq
+curl -s -X PUT $API/$BUSINESS/staff/$STAFF/working-hours -H "$JSON" \
+  -d '{"intervals": [{"dayOfWeek": "TUESDAY", "start": "09:00", "end": "17:00"}]}' | jq
+
+# Free start times on that day, in the business's time zone
+curl -s "$API/$BUSINESS/availability?staffId=$STAFF&serviceId=$SERVICE&date=$DAY" | jq
+
+# Book 10:00, put another customer on the waitlist for that morning, then cancel the booking
+APPOINTMENT=$(curl -s -X POST $API/$BUSINESS/appointments -H "$JSON" \
+  -d "{\"staffId\": \"$STAFF\", \"serviceId\": \"$SERVICE\", \"customerId\": \"$(uuidgen)\", \"startAt\": \"${DAY}T10:00:00+03:00\"}" | jq -r .id)
+curl -s -X POST $API/$BUSINESS/waitlist -H "$JSON" \
+  -d "{\"customerId\": \"$(uuidgen)\", \"serviceId\": \"$SERVICE\", \"desiredFrom\": \"${DAY}T09:00:00+03:00\", \"desiredTo\": \"${DAY}T12:00:00+03:00\"}" | jq
+curl -s -X POST $API/$BUSINESS/appointments/$APPOINTMENT/cancel | jq
+```
+
+The freed 10:00 slot is now held and offered to the waitlisted customer for 15 minutes. No
+endpoint lists a customer's offers yet (that comes with authentication), so read the offer id
+from the database, then accept it:
+
+```bash
+OFFER=$(cd backend && docker compose exec -T postgres psql -U appointments -tAc "SELECT id FROM offer WHERE status = 'PENDING'")
+curl -s -X POST $API/$BUSINESS/offers/$OFFER/accept | jq
+```
+
+The appointment that held the slot is now `BOOKED` for the waitlisted customer. Running the
+script a second time fails at the first step because the slug `demo-barber` is taken; use
+another slug, or delete the data with `docker compose down -v` in `backend/`.
+
 ## Documentation
 
 - [Architecture and module boundaries](docs/architecture.md)
