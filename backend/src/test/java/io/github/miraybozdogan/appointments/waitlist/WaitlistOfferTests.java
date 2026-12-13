@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -23,6 +24,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 
@@ -180,11 +182,9 @@ class WaitlistOfferTests {
 		join(null, at("10:00"), at("12:00"));
 		cancel(appointmentId);
 		OfferRow offer = awaitOffers(1).getFirst();
-		// Moves the deadline into the past. There is no expiry job yet to mark it EXPIRED,
-		// which is exactly the case the conditional update has to handle.
-		jdbc.sql("""
-				UPDATE offer SET offered_at = now() - interval '20 minutes', expires_at = now() - interval '5 minutes'
-				WHERE id = ?""").param(offer.id()).update();
+		// The expiry job is off here, so the offer is still PENDING after its deadline: the case
+		// the conditional update has to handle before the job gets to it.
+		moveDeadlineIntoThePast(offer.id());
 
 		assertThat(answer(offer.id(), "accept")).hasStatus(HttpStatus.CONFLICT);
 		assertThat(pendingOffer().id()).isEqualTo(offer.id());
@@ -222,6 +222,52 @@ class WaitlistOfferTests {
 				.bodyJson().extractingPath("$.status").isEqualTo("PENDING");
 	}
 
+	/**
+	 * With the expiry job running, every 200 ms instead of every 5 s. The other tests turn it
+	 * off (src/test/resources/application.properties).
+	 */
+	@Nested
+	@TestPropertySource(properties = { "appointments.offer-expiry.enabled=true",
+			"appointments.offer-expiry.interval=200ms" })
+	class WithExpiryJob {
+
+		@Test
+		void expiredOfferIsOfferedToTheNextEntry() {
+			String appointmentId = book(at("11:00"));
+			String first = join(null, at("10:00"), at("12:00"));
+			String second = join(null, at("09:00"), at("18:00"));
+			cancel(appointmentId);
+			OfferRow firstOffer = awaitOffers(1).getFirst();
+			assertThat(firstOffer.waitlistEntryId()).hasToString(first);
+
+			moveDeadlineIntoThePast(firstOffer.id());
+
+			List<OfferRow> offers = awaitOffers(2);
+			assertThat(offers).filteredOn(offer -> offer.id().equals(firstOffer.id()))
+					.singleElement().extracting(OfferRow::status).isEqualTo("EXPIRED");
+			assertThat(pendingOffer().waitlistEntryId()).hasToString(second);
+			assertThat(status(firstOffer.holdAppointmentId())).isEqualTo("HELD");
+		}
+
+		@Test
+		void lastExpiredOfferReleasesTheHoldAndKeepsTheEntryWaiting() {
+			String appointmentId = book(at("11:00"));
+			String entryId = join(null, at("10:00"), at("12:00"));
+			cancel(appointmentId);
+			OfferRow offer = awaitOffers(1).getFirst();
+
+			moveDeadlineIntoThePast(offer.id());
+
+			await().atMost(Duration.ofSeconds(10))
+					.untilAsserted(() -> assertThat(status(offer.holdAppointmentId())).isEqualTo("RELEASED"));
+			assertThat(offers()).singleElement().extracting(OfferRow::status).isEqualTo("EXPIRED");
+			// Only an accepted offer fulfills the entry; the customer keeps waiting for other slots.
+			assertThat(mvc.get().uri("/api/businesses/{b}/waitlist/{e}", businessId, entryId)).hasStatusOk()
+					.bodyJson().extractingPath("$.status").isEqualTo("ACTIVE");
+		}
+
+	}
+
 	record OfferRow(UUID id, UUID waitlistEntryId, UUID holdAppointmentId, String status, Instant offeredAt,
 			Instant expiresAt) {
 	}
@@ -239,6 +285,12 @@ class WaitlistOfferTests {
 				.param(businessId)
 				.query(OfferRow.class)
 				.list();
+	}
+
+	private void moveDeadlineIntoThePast(UUID offerId) {
+		jdbc.sql("""
+				UPDATE offer SET offered_at = now() - interval '20 minutes', expires_at = now() - interval '5 minutes'
+				WHERE id = ?""").param(offerId).update();
 	}
 
 	private OfferRow pendingOffer() {

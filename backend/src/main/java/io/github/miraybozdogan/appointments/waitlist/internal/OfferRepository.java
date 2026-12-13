@@ -1,6 +1,7 @@
 package io.github.miraybozdogan.appointments.waitlist.internal;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -31,5 +32,36 @@ interface OfferRepository extends JpaRepository<Offer, UUID> {
 	int answerIfPending(UUID id, OfferStatus status, Instant now);
 
 	boolean existsByHoldAppointmentIdAndStatus(UUID holdAppointmentId, OfferStatus status);
+
+	/**
+	 * Locks up to {@code limit} pending offers whose deadline has passed, earliest deadline
+	 * first. SKIP LOCKED leaves an offer that another transaction already holds (an accept in
+	 * progress, or the job on another instance) to that transaction instead of waiting for it.
+	 */
+	@Query(nativeQuery = true, value = """
+			SELECT o.id AS offerId, o.hold_appointment_id AS holdId, e.business_id AS businessId
+			FROM offer o JOIN waitlist_entry e ON e.id = o.waitlist_entry_id
+			WHERE o.status = 'PENDING' AND o.expires_at <= :now
+			ORDER BY o.expires_at
+			LIMIT :limit
+			FOR UPDATE OF o SKIP LOCKED""")
+	List<OverdueOffer> lockOverdue(Instant now, int limit);
+
+	@Modifying(flushAutomatically = true, clearAutomatically = true)
+	@Query("""
+			update Offer o set o.status = io.github.miraybozdogan.appointments.waitlist.internal.OfferStatus.EXPIRED
+			where o.id = :id
+			  and o.status = io.github.miraybozdogan.appointments.waitlist.internal.OfferStatus.PENDING""")
+	int expire(UUID id);
+
+	interface OverdueOffer {
+
+		UUID getOfferId();
+
+		UUID getHoldId();
+
+		UUID getBusinessId();
+
+	}
 
 }

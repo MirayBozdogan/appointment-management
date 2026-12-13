@@ -3,6 +3,7 @@ package io.github.miraybozdogan.appointments.waitlist.internal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -15,10 +16,14 @@ import io.github.miraybozdogan.appointments.booking.AppointmentStatus;
 import io.github.miraybozdogan.appointments.booking.AppointmentView;
 import io.github.miraybozdogan.appointments.booking.BookingApi;
 import io.github.miraybozdogan.appointments.business.BusinessApi;
+import io.github.miraybozdogan.appointments.waitlist.internal.OfferRepository.OverdueOffer;
 
 @Service
 @Transactional(readOnly = true)
 class OfferService {
+
+	/** How many overdue offers one transaction of the expiry job handles at most. */
+	static final int EXPIRY_BATCH_SIZE = 50;
 
 	private final OfferRepository offers;
 
@@ -75,6 +80,21 @@ class OfferService {
 
 		offerNextOrRelease(businessId, offer.holdAppointmentId());
 		return get(businessId, offerId);
+	}
+
+	/**
+	 * Expires pending offers whose deadline has passed and offers each slot to the next
+	 * matching entry, or releases it, in the same transaction (ADR 0003).
+	 * @return the number of offers expired
+	 */
+	@Transactional
+	int expireOverdue() {
+		List<OverdueOffer> overdue = offers.lockOverdue(clock.instant(), EXPIRY_BATCH_SIZE);
+		for (OverdueOffer offer : overdue) {
+			offers.expire(offer.getOfferId());
+			offerNextOrRelease(offer.getBusinessId(), offer.getHoldId());
+		}
+		return overdue.size();
 	}
 
 	/**
