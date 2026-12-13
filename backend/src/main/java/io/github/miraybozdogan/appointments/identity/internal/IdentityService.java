@@ -1,5 +1,7 @@
 package io.github.miraybozdogan.appointments.identity.internal;
 
+import java.util.Collection;
+import java.util.List;
 import java.util.UUID;
 
 import org.springframework.security.access.AccessDeniedException;
@@ -10,6 +12,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import io.github.miraybozdogan.appointments.identity.IdentityApi;
+import io.github.miraybozdogan.appointments.identity.UserSummary;
 
 @Service
 @Transactional(readOnly = true)
@@ -54,6 +57,16 @@ class IdentityService implements IdentityApi {
 		if (!isOwner(businessId)) {
 			throw new AccessDeniedException("Only the owner of this business can do this");
 		}
+	}
+
+	@Override
+	public List<UUID> ownedBusinessIds() {
+		return memberships.findBusinessIds(currentUserId(), MembershipRole.OWNER);
+	}
+
+	@Override
+	public List<UserSummary> users(Collection<UUID> userIds) {
+		return users.findAllById(userIds).stream().map(User::toSummary).toList();
 	}
 
 }

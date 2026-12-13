@@ -35,4 +35,10 @@ class BusinessController {
 		return service.get(id);
 	}
 
+	/** How customers find a business from a link such as /b/kuafor-ayse. */
+	@GetMapping("/by-slug/{slug}")
+	BusinessView getBySlug(@PathVariable String slug) {
+		return service.getBySlug(slug);
+	}
+
 }

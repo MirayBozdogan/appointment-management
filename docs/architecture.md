@@ -111,6 +111,11 @@ becomes bookable again.
   For anyone else these answer 404, as if they did not exist, so ids reveal nothing.
   Customers list their own, across all businesses and newest first, at
   `GET /api/me/appointments`, `/api/me/waitlist` and `/api/me/offers`.
+- **Owner's views.** `GET /api/me/businesses` lists the businesses the signed-in user owns.
+  `GET /api/businesses/{businessId}/appointments?date=...` is the owner's day view: the
+  appointments that overlap that day in the business's time zone, with the name and contact
+  details of each customer. Customers find a business by its slug at
+  `GET /api/businesses/by-slug/{slug}`, which needs no token.
 - **Roles.** `CUSTOMER` (any signed-in user), `STAFF` and `OWNER` (per business, via
   `business_membership`).
 - **Traceability.** Cancellation, offer creation, acceptance, decline and expiry are written to

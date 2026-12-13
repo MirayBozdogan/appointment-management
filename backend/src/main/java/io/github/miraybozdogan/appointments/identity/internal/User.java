@@ -6,6 +6,7 @@ import java.util.UUID;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UuidGenerator;
 
+import io.github.miraybozdogan.appointments.identity.UserSummary;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
@@ -50,6 +51,10 @@ class User {
 
 	String passwordHash() {
 		return passwordHash;
+	}
+
+	UserSummary toSummary() {
+		return new UserSummary(id, fullName, email, phone);
 	}
 
 	UserView toView() {

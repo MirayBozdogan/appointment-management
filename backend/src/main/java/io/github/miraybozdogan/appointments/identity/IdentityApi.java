@@ -1,5 +1,7 @@
 package io.github.miraybozdogan.appointments.identity;
 
+import java.util.Collection;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -37,5 +39,18 @@ public interface IdentityApi {
 	 *         if nobody is signed in
 	 */
 	void requireOwner(UUID businessId);
+
+	/**
+	 * @return the ids of the businesses the signed-in user owns, in no particular order
+	 * @throws org.springframework.security.authentication.AuthenticationCredentialsNotFoundException
+	 *         if nobody is signed in
+	 */
+	List<UUID> ownedBusinessIds();
+
+	/**
+	 * Names and contact details, for a business's owner who sees who booked. Ids that do not
+	 * exist are left out. Callers check that the signed-in user may see them.
+	 */
+	List<UserSummary> users(Collection<UUID> userIds);
 
 }

@@ -2,6 +2,7 @@ package io.github.miraybozdogan.appointments.business.internal;
 
 import java.time.DateTimeException;
 import java.time.ZoneId;
+import java.util.List;
 import java.util.UUID;
 
 import org.springframework.stereotype.Service;
@@ -30,6 +31,18 @@ class BusinessService implements BusinessApi {
 		return businesses.findById(id)
 				.map(Business::toView)
 				.orElseThrow(() -> new BusinessNotFoundException(id));
+	}
+
+	BusinessView getBySlug(String slug) {
+		return businesses.findBySlug(slug)
+				.map(Business::toView)
+				.orElseThrow(() -> new UnknownSlugException(slug));
+	}
+
+	List<BusinessView> listOwnedByCurrentUser() {
+		List<UUID> ids = identity.ownedBusinessIds();
+		return ids.isEmpty() ? List.of()
+				: businesses.findByIdInOrderByName(ids).stream().map(Business::toView).toList();
 	}
 
 	@Transactional

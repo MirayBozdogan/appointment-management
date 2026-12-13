@@ -194,6 +194,52 @@ class BookingApiTests {
 	}
 
 	@Test
+	void theOwnerSeesTheDayWithTheCustomersWhoBooked() {
+		book(at("12:00"));
+		String morning = TestApi.id(book(at("10:00")));
+		assertThat(bookAs(customer, at("10:00").plusDays(1))).as("the next day")
+				.hasStatus(HttpStatus.CREATED);
+		String otherStaffId = api.staff(business, "Mehmet", serviceId);
+		api.workingHours(business, otherStaffId, TestApi.everyDay("09:00", "18:00"));
+		assertThat(api.send(HttpMethod.POST, customer, "/api/businesses/{b}/appointments", """
+				{"staffId": "%s", "serviceId": "%s", "startAt": "%s"}
+				""".formatted(otherStaffId, serviceId, at("09:00")), business.id())).hasStatus(HttpStatus.CREATED);
+		assertThat(cancel(customer, morning)).hasStatusOk();
+
+		MvcTestResult day = api.get(business.owner(), "/api/businesses/{b}/appointments?date={d}", business.id(), DAY);
+		// Cancelling 10:00 also created a hold for the waitlist. Nobody is waiting, so the hold is
+		// either still HELD or already RELEASED, which the day view leaves out; it is skipped here.
+		assertThat(day).hasStatusOk().bodyJson().extractingPath("$[?(@.status != 'HELD')].startAt").asArray()
+				.containsExactly(at("09:00").toInstant().toString(), at("10:00").toInstant().toString(),
+						at("12:00").toInstant().toString());
+		assertThat(day).bodyJson().extractingPath("$[?(@.id == '" + morning + "')].status").asArray()
+				.containsExactly("CANCELLED");
+		assertThat(day).bodyJson().extractingPath("$[?(@.status == 'BOOKED')].customer.id").asArray()
+				.containsOnly(customerId.toString());
+		assertThat(day).bodyJson().extractingPath("$[?(@.status == 'BOOKED')].customer.fullName").asArray()
+				.containsOnly("Test");
+		assertThat(day).bodyJson().extractingPath("$[?(@.status == 'HELD')].customer").asArray()
+				.allSatisfy(customer -> assertThat(customer).isNull());
+
+		assertThat(api.get(business.owner(), "/api/businesses/{b}/appointments?date={d}&staffId={s}", business.id(),
+				DAY, otherStaffId)).hasStatusOk()
+				.bodyJson().extractingPath("$[*].startAt").asArray().containsExactly(at("09:00").toInstant().toString());
+	}
+
+	@Test
+	void onlyTheOwnerSeesTheDay() {
+		book(at("12:00"));
+		String uri = "/api/businesses/{b}/appointments?date={d}";
+
+		assertThat(api.get(customer, uri, business.id(), DAY)).hasStatus(HttpStatus.FORBIDDEN);
+		assertThat(api.get(api.business("Europe/Istanbul").owner(), uri, business.id(), DAY))
+				.as("the owner of another business").hasStatus(HttpStatus.FORBIDDEN);
+		assertThat(api.get(null, uri, business.id(), DAY)).hasStatus(HttpStatus.UNAUTHORIZED);
+		assertThat(api.get(business.owner(), "/api/businesses/{b}/appointments", business.id()))
+				.as("no date").hasStatus(HttpStatus.BAD_REQUEST);
+	}
+
+	@Test
 	void doesNotExposeAppointmentsOfAnotherBusiness() {
 		String appointmentId = TestApi.id(book(at("12:00")));
 		Business other = api.business("Europe/Istanbul");

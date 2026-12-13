@@ -115,6 +115,39 @@ class BusinessApiTests {
 	}
 
 	@Test
+	void anyoneFindsABusinessBySlug() {
+		assertThat(create("""
+				{"name": "Stüdyo Mavi", "slug": "studyo-mavi", "timezone": "Europe/Istanbul"}
+				""")).hasStatus(HttpStatus.CREATED);
+
+		assertThat(mvc.get().uri("/api/businesses/by-slug/{slug}", "studyo-mavi")).hasStatusOk()
+				.bodyJson().extractingPath("$.name").isEqualTo("Stüdyo Mavi");
+		assertThat(mvc.get().uri("/api/businesses/by-slug/{slug}", "no-such-business"))
+				.hasStatus(HttpStatus.NOT_FOUND);
+	}
+
+	@Test
+	void ownersListTheirOwnBusinessesByName() {
+		create("""
+				{"name": "Zeta Berber", "slug": "zeta-berber", "timezone": "Europe/Istanbul"}
+				""");
+		create("""
+				{"name": "Alfa Kuaför", "slug": "alfa-kuafor", "timezone": "Europe/Istanbul"}
+				""");
+		String stranger = users.newUser();
+		assertThat(mvc.post().uri("/api/businesses").header(HttpHeaders.AUTHORIZATION, stranger)
+				.contentType(MediaType.APPLICATION_JSON).content("""
+						{"name": "Başkasının", "slug": "baskasinin", "timezone": "Europe/Istanbul"}
+						""")).hasStatus(HttpStatus.CREATED);
+
+		assertThat(mvc.get().uri("/api/me/businesses").header(HttpHeaders.AUTHORIZATION, owner)).hasStatusOk()
+				.bodyJson().extractingPath("$[*].name").asArray().containsExactly("Alfa Kuaför", "Zeta Berber");
+		assertThat(mvc.get().uri("/api/me/businesses").header(HttpHeaders.AUTHORIZATION, users.newUser()))
+				.hasStatusOk().bodyJson().extractingPath("$").asArray().isEmpty();
+		assertThat(mvc.get().uri("/api/me/businesses")).hasStatus(HttpStatus.UNAUTHORIZED);
+	}
+
+	@Test
 	void returnsNotFoundForUnknownId() {
 		assertThat(mvc.get().uri("/api/businesses/00000000-0000-0000-0000-000000000000"))
 				.hasStatus(HttpStatus.NOT_FOUND);

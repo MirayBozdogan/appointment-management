@@ -4,13 +4,18 @@ import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.Collection;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.context.ApplicationEventPublisher;
@@ -29,6 +34,7 @@ import io.github.miraybozdogan.appointments.business.BusinessView;
 import io.github.miraybozdogan.appointments.catalog.CatalogApi;
 import io.github.miraybozdogan.appointments.catalog.ServiceView;
 import io.github.miraybozdogan.appointments.identity.IdentityApi;
+import io.github.miraybozdogan.appointments.identity.UserSummary;
 import io.github.miraybozdogan.appointments.staff.StaffApi;
 import io.github.miraybozdogan.appointments.staff.StaffView;
 import io.github.miraybozdogan.appointments.staff.WorkingInterval;
@@ -40,6 +46,13 @@ class BookingService implements BookingApi {
 	/** Statuses that occupy a slot; must match the WHERE clause of appointment_no_overlap. */
 	private static final Set<AppointmentStatus> ACTIVE_STATUSES =
 			EnumSet.of(AppointmentStatus.BOOKED, AppointmentStatus.HELD);
+
+	/**
+	 * What the owner's day view shows. RELEASED is left out: it is a hold that nobody took,
+	 * and its slot is free again.
+	 */
+	private static final Set<AppointmentStatus> DAY_VIEW_STATUSES =
+			EnumSet.of(AppointmentStatus.BOOKED, AppointmentStatus.HELD, AppointmentStatus.CANCELLED);
 
 	private static final String NO_OVERLAP_CONSTRAINT = "appointment_no_overlap";
 
@@ -82,6 +95,32 @@ class BookingService implements BookingApi {
 
 	AppointmentView getForCurrentUser(UUID businessId, UUID appointmentId) {
 		return findForCurrentUser(businessId, appointmentId).toView();
+	}
+
+	/** For the business's owner only. */
+	List<BusinessAppointmentView> day(UUID businessId, LocalDate date, UUID staffId) {
+		ZoneId zone = businesses.get(businessId).timezone();
+		identity.requireOwner(businessId);
+		// Days are not always 24 hours long (ADR 0004), so both ends come from the zone's rules.
+		Instant from = date.atStartOfDay(zone).toInstant();
+		Instant to = date.plusDays(1).atStartOfDay(zone).toInstant();
+		List<Appointment> found = appointments.findForBusiness(businessId, DAY_VIEW_STATUSES, from, to).stream()
+				.filter(appointment -> staffId == null || staffId.equals(appointment.toView().staffId()))
+				.toList();
+
+		Map<UUID, UserSummary> customers = identity.users(found.stream()
+				.map(Appointment::customerId)
+				.filter(Objects::nonNull)
+				.distinct()
+				.toList())
+				.stream()
+				.collect(Collectors.toMap(UserSummary::id, Function.identity()));
+		return found.stream().map(appointment -> {
+			AppointmentView view = appointment.toView();
+			UserSummary customer = view.customerId() == null ? null : customers.get(view.customerId());
+			return new BusinessAppointmentView(view.id(), view.staffId(), view.serviceId(), view.startAt(),
+					view.endAt(), view.status(), customer);
+		}).toList();
 	}
 
 	List<AppointmentView> listForCurrentUser() {
