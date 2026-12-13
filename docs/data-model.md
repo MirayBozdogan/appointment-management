@@ -32,11 +32,14 @@ erDiagram
 
 | Table                 | Key columns                                                                          |
 |-----------------------|--------------------------------------------------------------------------------------|
-| `users`               | `id`, `email` (unique), `password_hash`, `full_name`, `phone`                         |
+| `users`               | `id`, `email` (unique, ignoring case), `password_hash`, `full_name`, `phone`, `created_at` |
 | `business`            | `id`, `name`, `slug` (unique), `timezone` (IANA, e.g. `Europe/Istanbul`), `offer_ttl_minutes` (default 15) |
 | `business_membership` | `user_id`, `business_id`, `role` (`OWNER` / `STAFF`). PK `(user_id, business_id)`     |
 
 Customers are global users with no membership row. They can book at any business.
+
+Emails are stored in lower case, and a unique index on `lower(email)` allows one account per
+address. `password_hash` is a BCrypt hash (ADR 0006); the API never returns it.
 
 ### Catalog and staff
 

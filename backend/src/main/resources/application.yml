@@ -12,6 +12,13 @@ spring:
       # Flyway owns the schema. Hibernate only checks that entities match it.
       ddl-auto: validate
 
+appointments:
+  jwt:
+    # Key for signing access tokens (ADR 0006). The default is for local development only;
+    # every other environment must set APP_JWT_SECRET to its own random value.
+    secret: ${APP_JWT_SECRET:local-development-only-not-a-secret-0123456789}
+    ttl: 1h
+
 management:
   endpoints:
     web:
