@@ -50,5 +50,6 @@ application instance, two timers could also process the same offer.
   wins.
 - An offer can stay `PENDING` in the table for a few seconds after its deadline, but it can no
   longer be accepted, so this is invisible to users.
-- Tests use an injectable `Clock` and simulate a restart by creating a new application
-  context against the same database.
+- Tests move an offer's deadline into the past in the database and check what the next job
+  run does with it. The job is turned off in the other tests, so that it cannot change offers
+  they are checking.

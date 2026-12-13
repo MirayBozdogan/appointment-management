@@ -79,6 +79,7 @@ ALTER TABLE appointment
 
 A `HELD` row reserves a slot while it is being offered to the waitlist. It belongs to no
 customer yet, but it takes part in the no-overlap constraint, so nobody else can book it.
+A hold is only created when the cancelled appointment has not started yet.
 
 ### Waitlist
 
@@ -94,6 +95,9 @@ customer yet, but it takes part in the no-overlap constraint, so nobody else can
 - At most one `PENDING` offer per hold (partial unique index on `hold_appointment_id`).
 - The same entry is never offered the same hold twice (unique `(hold_appointment_id, waitlist_entry_id)`).
 - Index on `expires_at` where `status = 'PENDING'` for the expiry job.
+- `expires_at` is `offered_at` plus the business's `offer_ttl_minutes`, but never later than
+  the start of the held slot.
+- `responded_at` is set when the customer accepts or declines. It stays null for an expired offer.
 
 **Matching rule.** For a hold, the next candidate is the oldest (`created_at`, then `id`)
 `ACTIVE` entry where:
@@ -102,6 +106,13 @@ customer yet, but it takes part in the no-overlap constraint, so nobody else can
 2. `preferred_staff_id` is null or equals the hold's staff member,
 3. `desired_window @> period`,
 4. the entry has not already been offered this hold.
+
+### Events
+
+`event_publication`: Spring Modulith's event publication registry (JDBC, schema v2). A domain
+event such as `AppointmentCancelled` is stored here in the same transaction as the change that
+caused it and marked completed once its listener has run. The table comes from Spring
+Modulith, but Flyway creates it, like every other table.
 
 ### Notifications and audit
 
@@ -124,7 +135,7 @@ stateDiagram-v2
     BOOKED --> COMPLETED: time passes
     [*] --> HELD: created on cancellation
     HELD --> BOOKED: offer accepted
-    HELD --> RELEASED: no matching waitlist entry left
+    HELD --> RELEASED: no matching entry left, or the slot has started
 ```
 
 ### Offer
@@ -134,7 +145,7 @@ stateDiagram-v2
     [*] --> PENDING
     PENDING --> ACCEPTED: accepted before expires_at
     PENDING --> DECLINED: customer declines
-    PENDING --> EXPIRED: expires_at passed
+    PENDING --> EXPIRED: expiry job, after expires_at
 ```
 
 Every transition out of `PENDING` is a conditional update

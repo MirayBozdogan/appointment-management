@@ -81,6 +81,14 @@ If the customer declines or the offer expires, the waitlist moves on to the next
 entry and the slot stays `HELD`. When no one is left, the hold is released and the slot
 becomes bookable again.
 
+- The `AppointmentCancelled` listener runs asynchronously after the cancellation commits, in
+  its own transaction.
+- Customers answer with `POST /api/businesses/{businessId}/offers/{offerId}/accept` or
+  `.../decline`. Each answer is one conditional update on the offer row (ADR 0003).
+- A scheduled job (`OfferExpiryScheduler`, every 5 seconds) locks overdue `PENDING` offers
+  with `FOR UPDATE SKIP LOCKED`, marks them `EXPIRED` and offers each slot to the next entry
+  in the same transaction.
+
 ## Cross-cutting rules
 
 - **Tenancy.** Business-scoped endpoints are under `/api/businesses/{businessId}/...`.

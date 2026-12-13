@@ -50,7 +50,7 @@ Most booking apps are CRUD. This one focuses on the parts that are easy to get w
 - [x] Spring Boot + PostgreSQL + Flyway foundation, CI
 - [x] Businesses, services, staff and working hours
 - [x] Availability and booking with database-level conflict prevention
-- [ ] Cancellation, waitlist and time-limited offers
+- [x] Cancellation, waitlist and time-limited offers
 - [ ] Authentication, roles and per-business access control
 - [ ] Next.js customer booking flow and business dashboard
 - [ ] Notifications via RabbitMQ with a transactional outbox
