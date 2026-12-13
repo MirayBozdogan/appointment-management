@@ -62,20 +62,25 @@ cd backend
 
 ### Try the waitlist
 
-Run these in a second terminal while the application is running. They use `curl`, `jq` and
-`uuidgen`. Managing a business needs its owner's access token. Customers do not sign in yet,
-so a customer is any UUID sent in the request.
+Run these in a second terminal while the application is running. They use `curl` and `jq`.
+Everyone signs up and logs in: the owner sets up the business, Ali books a haircut and Zeynep
+waits for a morning slot. Access tokens are valid for an hour.
 
 ```bash
 API=http://localhost:8080/api/businesses
 JSON='Content-Type: application/json'
 DAY=2027-01-05   # any future Tuesday
 
-# Sign up as the owner and log in; the token is valid for an hour
-curl -s -X POST http://localhost:8080/api/auth/register -H "$JSON" \
-  -d '{"email": "owner@example.com", "password": "demo-password", "fullName": "Demo Owner"}' | jq
-OWNER="Authorization: Bearer $(curl -s -X POST http://localhost:8080/api/auth/login -H "$JSON" \
-  -d '{"email": "owner@example.com", "password": "demo-password"}' | jq -r .accessToken)"
+# Signs up a user (answers 409 if they already exist) and prints their Authorization header
+login() {
+  local body="{\"email\": \"$1\", \"password\": \"demo-password\", \"fullName\": \"$1\"}"
+  curl -s -o /dev/null -X POST http://localhost:8080/api/auth/register -H "$JSON" -d "$body"
+  local token=$(curl -s -X POST http://localhost:8080/api/auth/login -H "$JSON" -d "$body" | jq -r .accessToken)
+  echo "Authorization: Bearer $token"
+}
+OWNER=$(login owner@example.com)
+ALI=$(login ali@example.com)
+ZEYNEP=$(login zeynep@example.com)
 
 BUSINESS=$(curl -s -X POST $API -H "$JSON" -H "$OWNER" \
   -d '{"name": "Demo Barber", "slug": "demo-barber", "timezone": "Europe/Istanbul"}' | jq -r .id)
@@ -91,27 +96,27 @@ curl -s -X PUT $API/$BUSINESS/staff/$STAFF/working-hours -H "$JSON" -H "$OWNER" 
 # Free start times on that day, in the business's time zone
 curl -s "$API/$BUSINESS/availability?staffId=$STAFF&serviceId=$SERVICE&date=$DAY" | jq
 
-# Book 10:00, put another customer on the waitlist for that morning, then cancel the booking
-APPOINTMENT=$(curl -s -X POST $API/$BUSINESS/appointments -H "$JSON" \
-  -d "{\"staffId\": \"$STAFF\", \"serviceId\": \"$SERVICE\", \"customerId\": \"$(uuidgen)\", \"startAt\": \"${DAY}T10:00:00+03:00\"}" | jq -r .id)
-curl -s -X POST $API/$BUSINESS/waitlist -H "$JSON" \
-  -d "{\"customerId\": \"$(uuidgen)\", \"serviceId\": \"$SERVICE\", \"desiredFrom\": \"${DAY}T09:00:00+03:00\", \"desiredTo\": \"${DAY}T12:00:00+03:00\"}" | jq
-curl -s -X POST $API/$BUSINESS/appointments/$APPOINTMENT/cancel | jq
+# Ali books 10:00, Zeynep joins the waitlist for that morning, then Ali cancels
+APPOINTMENT=$(curl -s -X POST $API/$BUSINESS/appointments -H "$JSON" -H "$ALI" \
+  -d "{\"staffId\": \"$STAFF\", \"serviceId\": \"$SERVICE\", \"startAt\": \"${DAY}T10:00:00+03:00\"}" | jq -r .id)
+curl -s -X POST $API/$BUSINESS/waitlist -H "$JSON" -H "$ZEYNEP" \
+  -d "{\"serviceId\": \"$SERVICE\", \"desiredFrom\": \"${DAY}T09:00:00+03:00\", \"desiredTo\": \"${DAY}T12:00:00+03:00\"}" | jq
+curl -s -X POST $API/$BUSINESS/appointments/$APPOINTMENT/cancel -H "$ALI" | jq
 ```
 
-The freed 10:00 slot is now held and offered to the waitlisted customer for 15 minutes. No
-endpoint lists a customer's offers yet (that comes with authentication), so read the offer id
-from the database, then accept it:
+The freed 10:00 slot is now held and offered to Zeynep for 15 minutes. No endpoint lists a
+customer's offers yet, so read the offer id from the database, then accept it as Zeynep:
 
 ```bash
 OFFER=$(cd backend && docker compose exec -T postgres psql -U appointments -tAc "SELECT id FROM offer WHERE status = 'PENDING'")
-curl -s -X POST $API/$BUSINESS/offers/$OFFER/accept | jq
+curl -s -X POST $API/$BUSINESS/offers/$OFFER/accept -H "$ZEYNEP" | jq
 ```
 
-The appointment that held the slot is now `BOOKED` for the waitlisted customer. Running the
-script a second time fails when it creates the business, because the slug `demo-barber` is
-taken (signing up again only answers 409 and logging in still works); use another slug, or
-delete the data with `docker compose down -v` in `backend/`.
+The appointment that held the slot is now `BOOKED` for Zeynep. Running the script a second
+time fails when it creates the business, because the slug `demo-barber` is taken; use another
+slug, or delete the data with `docker compose down -v` in `backend/`. Do the same once if the
+application does not start after an update: a database from before customers had to sign in
+holds made-up customer ids that the new schema rejects.
 
 ## Documentation
 

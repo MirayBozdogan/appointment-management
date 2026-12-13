@@ -10,7 +10,6 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.zone.ZoneOffsetTransition;
-import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -18,15 +17,15 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
-import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 
-import io.github.miraybozdogan.appointments.TestUsers;
+import io.github.miraybozdogan.appointments.TestApi;
+import io.github.miraybozdogan.appointments.TestApi.Business;
 import io.github.miraybozdogan.appointments.TestcontainersConfiguration;
 
 @Import(TestcontainersConfiguration.class)
@@ -48,12 +47,15 @@ class AvailabilityApiTests {
 	@Autowired
 	JwtEncoder jwtEncoder;
 
-	/** Owns the businesses that the tests create. */
-	String owner;
+	TestApi api;
+
+	/** The {@code Authorization} header value of the customer who books. */
+	String customer;
 
 	@BeforeEach
 	void signIn() {
-		owner = new TestUsers(jdbc, jwtEncoder).newUser();
+		api = new TestApi(mvc, jdbc, jwtEncoder);
+		customer = api.users().newUser();
 	}
 
 	@Test
@@ -85,12 +87,10 @@ class AvailabilityApiTests {
 	@Test
 	void rejectsServiceTheStaffMemberDoesNotPerform() {
 		Setup s = setUp("09:00", "18:00", 30);
-		String otherServiceId = id(post("/api/businesses/" + s.businessId + "/services", """
-				{"name": "Boya", "durationMinutes": 60, "priceCents": 150000}
-				"""));
+		String otherServiceId = api.service(s.business, "Boya", 60);
 
 		assertThat(mvc.get().uri("/api/businesses/{b}/availability?staffId={s}&serviceId={v}&date={d}",
-				s.businessId, s.staffId, otherServiceId, DAY)).hasStatus(HttpStatus.UNPROCESSABLE_CONTENT);
+				s.business.id(), s.staffId, otherServiceId, DAY)).hasStatus(HttpStatus.UNPROCESSABLE_CONTENT);
 	}
 
 	@Test
@@ -98,7 +98,7 @@ class AvailabilityApiTests {
 		Setup s = setUp("09:00", "18:00", 30);
 
 		assertThat(mvc.get().uri("/api/businesses/{b}/availability?staffId={s}&serviceId={v}",
-				s.businessId, s.staffId, s.serviceId)).hasStatus(HttpStatus.BAD_REQUEST);
+				s.business.id(), s.staffId, s.serviceId)).hasStatus(HttpStatus.BAD_REQUEST);
 	}
 
 	/**
@@ -118,7 +118,7 @@ class AvailabilityApiTests {
 		book(s, OffsetDateTime.parse(day + "T03:00:00+02:00"));
 	}
 
-	record Setup(String businessId, String serviceId, String staffId) {
+	record Setup(Business business, String serviceId, String staffId) {
 	}
 
 	private Setup setUp(String start, String end, int durationMinutes) {
@@ -126,32 +126,22 @@ class AvailabilityApiTests {
 	}
 
 	private Setup setUp(String timezone, String start, String end, int durationMinutes) {
-		String slug = "availability-" + UUID.randomUUID().toString().substring(0, 8);
-		String businessId = id(post("/api/businesses", """
-				{"name": "Test", "slug": "%s", "timezone": "%s"}
-				""".formatted(slug, timezone)));
-		String serviceId = id(post("/api/businesses/" + businessId + "/services", """
-				{"name": "Saç kesimi", "durationMinutes": %d, "priceCents": 50000}
-				""".formatted(durationMinutes)));
-		String staffId = id(post("/api/businesses/" + businessId + "/staff", """
-				{"displayName": "Ayşe"}
-				"""));
-		put("/api/businesses/" + businessId + "/staff/" + staffId + "/services", """
-				{"serviceIds": ["%s"]}
-				""".formatted(serviceId));
-		put("/api/businesses/" + businessId + "/staff/" + staffId + "/working-hours", everyDay(start, end));
-		return new Setup(businessId, serviceId, staffId);
+		Business business = api.business(timezone);
+		String serviceId = api.service(business, "Saç kesimi", durationMinutes);
+		String staffId = api.staff(business, "Ayşe", serviceId);
+		api.workingHours(business, staffId, TestApi.everyDay(start, end));
+		return new Setup(business, serviceId, staffId);
 	}
 
 	private MvcTestResult availability(Setup s, LocalDate date) {
 		return mvc.get().uri("/api/businesses/{b}/availability?staffId={s}&serviceId={v}&date={d}",
-				s.businessId, s.staffId, s.serviceId, date).exchange();
+				s.business.id(), s.staffId, s.serviceId, date).exchange();
 	}
 
 	private void book(Setup s, OffsetDateTime startAt) {
-		assertThat(post("/api/businesses/" + s.businessId + "/appointments", """
-				{"staffId": "%s", "serviceId": "%s", "customerId": "%s", "startAt": "%s"}
-				""".formatted(s.staffId, s.serviceId, UUID.randomUUID(), startAt))).hasStatus(HttpStatus.CREATED);
+		assertThat(api.send(HttpMethod.POST, customer, "/api/businesses/{b}/appointments", """
+				{"staffId": "%s", "serviceId": "%s", "startAt": "%s"}
+				""".formatted(s.staffId, s.serviceId, startAt), s.business.id())).hasStatus(HttpStatus.CREATED);
 	}
 
 	/** The next change where clocks jump forward, at least a day away so its slots are in the future. */
@@ -174,34 +164,6 @@ class AvailabilityApiTests {
 			expected[i] = at(localTimes[i]).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
 		}
 		return expected;
-	}
-
-	private static String everyDay(String start, String end) {
-		StringBuilder intervals = new StringBuilder();
-		for (String day : new String[] { "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY",
-				"SUNDAY" }) {
-			if (!intervals.isEmpty()) {
-				intervals.append(',');
-			}
-			intervals.append("""
-					{"dayOfWeek": "%s", "start": "%s", "end": "%s"}""".formatted(day, start, end));
-		}
-		return "{\"intervals\": [" + intervals + "]}";
-	}
-
-	private MvcTestResult post(String uri, String json) {
-		return mvc.post().uri(uri).header(HttpHeaders.AUTHORIZATION, owner)
-				.contentType(MediaType.APPLICATION_JSON).content(json).exchange();
-	}
-
-	private void put(String uri, String json) {
-		assertThat(mvc.put().uri(uri).header(HttpHeaders.AUTHORIZATION, owner)
-				.contentType(MediaType.APPLICATION_JSON).content(json)).hasStatusOk();
-	}
-
-	private static String id(MvcTestResult result) {
-		String location = result.getResponse().getHeader("Location");
-		return location.substring(location.lastIndexOf('/') + 1);
 	}
 
 }

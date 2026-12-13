@@ -10,6 +10,7 @@ import org.springframework.transaction.annotation.Transactional;
 import io.github.miraybozdogan.appointments.business.BusinessApi;
 import io.github.miraybozdogan.appointments.catalog.CatalogApi;
 import io.github.miraybozdogan.appointments.catalog.ServiceView;
+import io.github.miraybozdogan.appointments.identity.IdentityApi;
 import io.github.miraybozdogan.appointments.staff.StaffApi;
 import io.github.miraybozdogan.appointments.staff.StaffView;
 
@@ -25,14 +26,17 @@ class WaitlistService {
 
 	private final StaffApi staff;
 
+	private final IdentityApi identity;
+
 	private final Clock clock;
 
 	WaitlistService(WaitlistEntryRepository entries, BusinessApi businesses, CatalogApi catalog, StaffApi staff,
-			Clock clock) {
+			IdentityApi identity, Clock clock) {
 		this.entries = entries;
 		this.businesses = businesses;
 		this.catalog = catalog;
 		this.staff = staff;
+		this.identity = identity;
 		this.clock = clock;
 	}
 
@@ -40,8 +44,10 @@ class WaitlistService {
 		return find(businessId, entryId).toView();
 	}
 
+	/** Puts the signed-in user on the waitlist. */
 	@Transactional
 	WaitlistEntryView join(UUID businessId, JoinWaitlistRequest request) {
+		UUID customerId = identity.currentUserId();
 		businesses.get(businessId);
 		ServiceView service = catalog.get(businessId, request.serviceId());
 		if (!service.active()) {
@@ -63,11 +69,11 @@ class WaitlistService {
 			throw new WaitlistRejectedException("The desired window must end in the future");
 		}
 
-		if (entries.existsByBusinessIdAndCustomerIdAndServiceIdAndStatus(businessId, request.customerId(),
-				service.id(), WaitlistEntryStatus.ACTIVE)) {
+		if (entries.existsByBusinessIdAndCustomerIdAndServiceIdAndStatus(businessId, customerId, service.id(),
+				WaitlistEntryStatus.ACTIVE)) {
 			throw new AlreadyOnWaitlistException();
 		}
-		WaitlistEntry entry = WaitlistEntry.join(businessId, request.customerId(), service.id(),
+		WaitlistEntry entry = WaitlistEntry.join(businessId, customerId, service.id(),
 				request.preferredStaffId(), from, to);
 		// Flush now: created_at is only filled in when the row is inserted.
 		return entries.saveAndFlush(entry).toView();
@@ -80,8 +86,9 @@ class WaitlistService {
 		return entry.toView();
 	}
 
+	/** Only its customer sees an entry; for anyone else it does not exist. */
 	private WaitlistEntry find(UUID businessId, UUID entryId) {
-		return entries.findByIdAndBusinessId(entryId, businessId)
+		return entries.findByIdAndBusinessIdAndCustomerId(entryId, businessId, identity.currentUserId())
 				.orElseThrow(() -> new WaitlistEntryNotFoundException(entryId));
 	}
 

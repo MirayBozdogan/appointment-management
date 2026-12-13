@@ -122,6 +122,10 @@ class Appointment {
 		return new AppointmentCancelled(id, businessId, staffId, serviceId, startAt, endAt, holdId);
 	}
 
+	UUID customerId() {
+		return customerId;
+	}
+
 	AppointmentView toView() {
 		return new AppointmentView(id, businessId, staffId, serviceId, customerId, startAt, endAt, status);
 	}

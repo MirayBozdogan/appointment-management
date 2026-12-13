@@ -34,7 +34,7 @@ class BookingController {
 
 	@GetMapping("/{appointmentId}")
 	AppointmentView get(@PathVariable UUID businessId, @PathVariable UUID appointmentId) {
-		return booking.get(businessId, appointmentId);
+		return booking.getForCurrentUser(businessId, appointmentId);
 	}
 
 	// A state transition, not a deletion: the row stays for history and the waitlist.

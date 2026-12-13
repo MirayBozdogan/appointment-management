@@ -11,7 +11,9 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -21,16 +23,16 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
-import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 
-import io.github.miraybozdogan.appointments.TestUsers;
+import io.github.miraybozdogan.appointments.TestApi;
+import io.github.miraybozdogan.appointments.TestApi.Business;
 import io.github.miraybozdogan.appointments.TestcontainersConfiguration;
 
 /**
@@ -57,8 +59,9 @@ class WaitlistOfferTests {
 	@Autowired
 	JwtEncoder jwtEncoder;
 
-	/** Owns the businesses that the tests create. */
-	String owner;
+	TestApi api;
+
+	Business business;
 
 	String businessId;
 
@@ -66,17 +69,23 @@ class WaitlistOfferTests {
 
 	String staffId;
 
+	/** The customer whose appointments the tests book and cancel. */
+	UUID bookerId;
+
+	String booker;
+
+	/** The {@code Authorization} header value of each waitlist entry's customer, by entry id. */
+	final Map<String, String> customers = new HashMap<>();
+
 	@BeforeEach
 	void setUp() {
-		owner = new TestUsers(jdbc, jwtEncoder).newUser();
-		String slug = "offer-" + UUID.randomUUID().toString().substring(0, 8);
-		businessId = id(post("/api/businesses", """
-				{"name": "Test", "slug": "%s", "timezone": "Europe/Istanbul"}
-				""".formatted(slug)));
-		serviceId = id(post("/api/businesses/" + businessId + "/services", """
-				{"name": "Saç kesimi", "durationMinutes": 30, "priceCents": 50000}
-				"""));
+		api = new TestApi(mvc, jdbc, jwtEncoder);
+		business = api.business("Europe/Istanbul");
+		businessId = business.id();
+		serviceId = api.service(business, "Saç kesimi", 30);
 		staffId = createStaff("Ayşe");
+		bookerId = api.users().create();
+		booker = api.users().bearer(bookerId);
 	}
 
 	@Test
@@ -99,8 +108,7 @@ class WaitlistOfferTests {
 
 		// The slot stays held while it is offered.
 		assertThat(status(offer.holdAppointmentId())).isEqualTo("HELD");
-		assertThat(post("/api/businesses/" + businessId + "/appointments", bookingJson(at("11:00"))))
-				.hasStatus(HttpStatus.CONFLICT);
+		assertThat(bookAt(at("11:00"))).hasStatus(HttpStatus.CONFLICT);
 	}
 
 	@Test
@@ -114,8 +122,7 @@ class WaitlistOfferTests {
 				SELECT count(*) FROM appointment WHERE business_id = ?::uuid AND status = 'RELEASED'""")
 				.param(businessId).query(Integer.class).single()).isOne());
 		assertThat(offers()).isEmpty();
-		assertThat(post("/api/businesses/" + businessId + "/appointments", bookingJson(at("11:00"))))
-				.hasStatus(HttpStatus.CREATED);
+		assertThat(bookAt(at("11:00"))).hasStatus(HttpStatus.CREATED);
 	}
 
 	@Test
@@ -127,7 +134,7 @@ class WaitlistOfferTests {
 		jdbc.sql("""
 				INSERT INTO appointment (id, business_id, staff_id, service_id, customer_id, start_at, end_at, status)
 				VALUES (?, ?::uuid, ?::uuid, ?::uuid, ?, ?, ?, 'BOOKED')""")
-				.params(appointmentId, businessId, staffId, serviceId, UUID.randomUUID(), start.atOffset(ZoneOffset.UTC),
+				.params(appointmentId, businessId, staffId, serviceId, bookerId, start.atOffset(ZoneOffset.UTC),
 						start.plus(30, ChronoUnit.MINUTES).atOffset(ZoneOffset.UTC))
 				.update();
 		join(null, OffsetDateTime.now(ISTANBUL), OffsetDateTime.now(ISTANBUL).plusHours(2));
@@ -144,7 +151,7 @@ class WaitlistOfferTests {
 		cancel(appointmentId);
 		OfferRow offer = awaitOffers(1).getFirst();
 
-		assertThat(answer(offer.id(), "accept")).hasStatusOk()
+		assertThat(answer(offer, "accept")).hasStatusOk()
 				.bodyJson().extractingPath("$.status").isEqualTo("ACCEPTED");
 
 		assertThat(status(offer.holdAppointmentId())).isEqualTo("BOOKED");
@@ -152,12 +159,14 @@ class WaitlistOfferTests {
 				.query(UUID.class).single())
 				.isEqualTo(jdbc.sql("SELECT customer_id FROM waitlist_entry WHERE id = ?::uuid").param(entryId)
 						.query(UUID.class).single());
-		assertThat(mvc.get().uri("/api/businesses/{b}/waitlist/{e}", businessId, entryId)).hasStatusOk()
-				.bodyJson().extractingPath("$.status").isEqualTo("FULFILLED");
+		assertThat(entry(entryId)).hasStatusOk().bodyJson().extractingPath("$.status").isEqualTo("FULFILLED");
+		// The appointment is now the customer's own, so they can see it.
+		assertThat(api.get(customers.get(entryId), "/api/businesses/{b}/appointments/{a}", businessId,
+				offer.holdAppointmentId())).hasStatusOk().bodyJson().extractingPath("$.status").isEqualTo("BOOKED");
 
 		// An offer is answered only once.
-		assertThat(answer(offer.id(), "accept")).hasStatus(HttpStatus.CONFLICT);
-		assertThat(answer(offer.id(), "decline")).hasStatus(HttpStatus.CONFLICT);
+		assertThat(answer(offer, "accept")).hasStatus(HttpStatus.CONFLICT);
+		assertThat(answer(offer, "decline")).hasStatus(HttpStatus.CONFLICT);
 	}
 
 	@Test
@@ -169,7 +178,7 @@ class WaitlistOfferTests {
 		OfferRow firstOffer = awaitOffers(1).getFirst();
 		assertThat(firstOffer.waitlistEntryId()).hasToString(first);
 
-		assertThat(answer(firstOffer.id(), "decline")).hasStatusOk()
+		assertThat(answer(firstOffer, "decline")).hasStatusOk()
 				.bodyJson().extractingPath("$.status").isEqualTo("DECLINED");
 
 		// The next offer is made in the same request, not by the listener.
@@ -178,12 +187,11 @@ class WaitlistOfferTests {
 		assertThat(secondOffer.holdAppointmentId()).isEqualTo(firstOffer.holdAppointmentId());
 		assertThat(status(firstOffer.holdAppointmentId())).isEqualTo("HELD");
 
-		assertThat(answer(secondOffer.id(), "decline")).hasStatusOk();
+		assertThat(answer(secondOffer, "decline")).hasStatusOk();
 
 		assertThat(status(firstOffer.holdAppointmentId())).isEqualTo("RELEASED");
 		// Declining keeps the customer on the waitlist for other slots.
-		assertThat(mvc.get().uri("/api/businesses/{b}/waitlist/{e}", businessId, first)).hasStatusOk()
-				.bodyJson().extractingPath("$.status").isEqualTo("ACTIVE");
+		assertThat(entry(first)).hasStatusOk().bodyJson().extractingPath("$.status").isEqualTo("ACTIVE");
 	}
 
 	@Test
@@ -196,7 +204,7 @@ class WaitlistOfferTests {
 		// the conditional update has to handle before the job gets to it.
 		moveDeadlineIntoThePast(offer.id());
 
-		assertThat(answer(offer.id(), "accept")).hasStatus(HttpStatus.CONFLICT);
+		assertThat(answer(offer, "accept")).hasStatus(HttpStatus.CONFLICT);
 		assertThat(pendingOffer().id()).isEqualTo(offer.id());
 		assertThat(status(offer.holdAppointmentId())).isEqualTo("HELD");
 	}
@@ -207,11 +215,36 @@ class WaitlistOfferTests {
 		String entryId = join(null, at("10:00"), at("12:00"));
 		cancel(appointmentId);
 		OfferRow offer = awaitOffers(1).getFirst();
-		assertThat(mvc.post().uri("/api/businesses/{b}/waitlist/{e}/cancel", businessId, entryId)).hasStatusOk();
+		assertThat(api.send(HttpMethod.POST, customers.get(entryId), "/api/businesses/{b}/waitlist/{e}/cancel", null,
+				businessId, entryId)).hasStatusOk();
 
-		assertThat(answer(offer.id(), "accept")).hasStatus(HttpStatus.CONFLICT);
+		assertThat(answer(offer, "accept")).hasStatus(HttpStatus.CONFLICT);
 		assertThat(pendingOffer().id()).isEqualTo(offer.id());
 		assertThat(status(offer.holdAppointmentId())).isEqualTo("HELD");
+	}
+
+	@Test
+	void onlyTheCustomerSeesAndAnswersTheirOffer() {
+		String appointmentId = book(at("11:00"));
+		join(null, at("10:00"), at("12:00"));
+		cancel(appointmentId);
+		OfferRow offer = awaitOffers(1).getFirst();
+		String uri = "/api/businesses/{b}/offers/{o}";
+
+		// For another customer, and for the business's owner too, the offer does not exist.
+		for (String other : new String[] { api.users().newUser(), business.owner() }) {
+			assertThat(api.get(other, uri, businessId, offer.id())).hasStatus(HttpStatus.NOT_FOUND);
+			assertThat(api.send(HttpMethod.POST, other, uri + "/accept", null, businessId, offer.id()))
+					.hasStatus(HttpStatus.NOT_FOUND);
+			assertThat(api.send(HttpMethod.POST, other, uri + "/decline", null, businessId, offer.id()))
+					.hasStatus(HttpStatus.NOT_FOUND);
+		}
+		assertThat(api.get(null, uri, businessId, offer.id())).hasStatus(HttpStatus.UNAUTHORIZED);
+		assertThat(api.send(HttpMethod.POST, null, uri + "/accept", null, businessId, offer.id()))
+				.hasStatus(HttpStatus.UNAUTHORIZED);
+
+		assertThat(api.get(customerOf(offer), uri, businessId, offer.id())).hasStatusOk()
+				.bodyJson().extractingPath("$.status").isEqualTo("PENDING");
 	}
 
 	@Test
@@ -220,16 +253,14 @@ class WaitlistOfferTests {
 		join(null, at("10:00"), at("12:00"));
 		cancel(appointmentId);
 		OfferRow offer = awaitOffers(1).getFirst();
-		String otherBusinessId = id(post("/api/businesses", """
-				{"name": "Other", "slug": "other-%s", "timezone": "Europe/Istanbul"}
-				""".formatted(UUID.randomUUID().toString().substring(0, 8))));
+		String otherBusinessId = api.business("Europe/Istanbul").id();
 
-		assertThat(mvc.get().uri("/api/businesses/{b}/offers/{o}", otherBusinessId, offer.id()))
+		assertThat(api.get(customerOf(offer), "/api/businesses/{b}/offers/{o}", otherBusinessId, offer.id()))
 				.hasStatus(HttpStatus.NOT_FOUND);
-		assertThat(mvc.post().uri("/api/businesses/{b}/offers/{o}/accept", otherBusinessId, offer.id()))
-				.hasStatus(HttpStatus.NOT_FOUND);
-		assertThat(mvc.get().uri("/api/businesses/{b}/offers/{o}", businessId, offer.id())).hasStatusOk()
-				.bodyJson().extractingPath("$.status").isEqualTo("PENDING");
+		assertThat(api.send(HttpMethod.POST, customerOf(offer), "/api/businesses/{b}/offers/{o}/accept", null,
+				otherBusinessId, offer.id())).hasStatus(HttpStatus.NOT_FOUND);
+		assertThat(api.get(customerOf(offer), "/api/businesses/{b}/offers/{o}", businessId, offer.id()))
+				.hasStatusOk().bodyJson().extractingPath("$.status").isEqualTo("PENDING");
 	}
 
 	/**
@@ -272,8 +303,7 @@ class WaitlistOfferTests {
 					.untilAsserted(() -> assertThat(status(offer.holdAppointmentId())).isEqualTo("RELEASED"));
 			assertThat(offers()).singleElement().extracting(OfferRow::status).isEqualTo("EXPIRED");
 			// Only an accepted offer fulfills the entry; the customer keeps waiting for other slots.
-			assertThat(mvc.get().uri("/api/businesses/{b}/waitlist/{e}", businessId, entryId)).hasStatusOk()
-					.bodyJson().extractingPath("$.status").isEqualTo("ACTIVE");
+			assertThat(entry(entryId)).hasStatusOk().bodyJson().extractingPath("$.status").isEqualTo("ACTIVE");
 		}
 
 	}
@@ -307,8 +337,18 @@ class WaitlistOfferTests {
 		return offers().stream().filter(offer -> offer.status().equals("PENDING")).findFirst().orElseThrow();
 	}
 
-	private MvcTestResult answer(UUID offerId, String action) {
-		return mvc.post().uri("/api/businesses/{b}/offers/{o}/" + action, businessId, offerId).exchange();
+	private MvcTestResult answer(OfferRow offer, String action) {
+		return api.send(HttpMethod.POST, customerOf(offer), "/api/businesses/{b}/offers/{o}/" + action, null,
+				businessId, offer.id());
+	}
+
+	private String customerOf(OfferRow offer) {
+		return customers.get(offer.waitlistEntryId().toString());
+	}
+
+	/** The waitlist entry, as its customer sees it. */
+	private MvcTestResult entry(String entryId) {
+		return api.get(customers.get(entryId), "/api/businesses/{b}/waitlist/{e}", businessId, entryId);
 	}
 
 	private String status(UUID appointmentId) {
@@ -317,72 +357,43 @@ class WaitlistOfferTests {
 	}
 
 	private String createStaff(String name) {
-		String id = id(post("/api/businesses/" + businessId + "/staff", """
-				{"displayName": "%s"}
-				""".formatted(name)));
-		put("/api/businesses/" + businessId + "/staff/" + id + "/services", """
-				{"serviceIds": ["%s"]}
-				""".formatted(serviceId));
-		put("/api/businesses/" + businessId + "/staff/" + id + "/working-hours", everyDay("09:00", "18:00"));
+		String id = api.staff(business, name, serviceId);
+		api.workingHours(business, id, TestApi.everyDay("09:00", "18:00"));
 		return id;
 	}
 
 	private String book(OffsetDateTime startAt) {
-		MvcTestResult result = post("/api/businesses/" + businessId + "/appointments", bookingJson(startAt));
+		MvcTestResult result = bookAt(startAt);
 		assertThat(result).hasStatus(HttpStatus.CREATED);
-		return id(result);
+		return TestApi.id(result);
 	}
 
-	private String bookingJson(OffsetDateTime startAt) {
-		return """
-				{"staffId": "%s", "serviceId": "%s", "customerId": "%s", "startAt": "%s"}
-				""".formatted(staffId, serviceId, UUID.randomUUID(), startAt);
+	private MvcTestResult bookAt(OffsetDateTime startAt) {
+		return api.send(HttpMethod.POST, booker, "/api/businesses/{b}/appointments", """
+				{"staffId": "%s", "serviceId": "%s", "startAt": "%s"}
+				""".formatted(staffId, serviceId, startAt), businessId);
 	}
 
 	private void cancel(String appointmentId) {
-		assertThat(mvc.post().uri("/api/businesses/{b}/appointments/{a}/cancel", businessId, appointmentId))
-				.hasStatusOk();
+		assertThat(api.send(HttpMethod.POST, booker, "/api/businesses/{b}/appointments/{a}/cancel", null, businessId,
+				appointmentId)).hasStatusOk();
 	}
 
+	/** Puts a new customer on the waitlist. */
 	private String join(String preferredStaffId, OffsetDateTime from, OffsetDateTime to) {
+		String customer = api.users().newUser();
 		String preferred = preferredStaffId == null ? "null" : "\"" + preferredStaffId + "\"";
-		MvcTestResult result = post("/api/businesses/" + businessId + "/waitlist", """
-				{"customerId": "%s", "serviceId": "%s", "preferredStaffId": %s, "desiredFrom": "%s", "desiredTo": "%s"}
-				""".formatted(UUID.randomUUID(), serviceId, preferred, from, to));
+		MvcTestResult result = api.send(HttpMethod.POST, customer, "/api/businesses/{b}/waitlist", """
+				{"serviceId": "%s", "preferredStaffId": %s, "desiredFrom": "%s", "desiredTo": "%s"}
+				""".formatted(serviceId, preferred, from, to), businessId);
 		assertThat(result).hasStatus(HttpStatus.CREATED);
-		return id(result);
+		String entryId = TestApi.id(result);
+		customers.put(entryId, customer);
+		return entryId;
 	}
 
 	private static OffsetDateTime at(String localTime) {
 		return DAY.atTime(LocalTime.parse(localTime)).atZone(ISTANBUL).toOffsetDateTime();
-	}
-
-	private static String everyDay(String start, String end) {
-		StringBuilder intervals = new StringBuilder();
-		for (String day : new String[] { "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY",
-				"SUNDAY" }) {
-			if (!intervals.isEmpty()) {
-				intervals.append(',');
-			}
-			intervals.append("""
-					{"dayOfWeek": "%s", "start": "%s", "end": "%s"}""".formatted(day, start, end));
-		}
-		return "{\"intervals\": [" + intervals + "]}";
-	}
-
-	private MvcTestResult post(String uri, String json) {
-		return mvc.post().uri(uri).header(HttpHeaders.AUTHORIZATION, owner)
-				.contentType(MediaType.APPLICATION_JSON).content(json).exchange();
-	}
-
-	private void put(String uri, String json) {
-		assertThat(mvc.put().uri(uri).header(HttpHeaders.AUTHORIZATION, owner)
-				.contentType(MediaType.APPLICATION_JSON).content(json)).hasStatusOk();
-	}
-
-	private static String id(MvcTestResult result) {
-		String location = result.getResponse().getHeader("Location");
-		return location.substring(location.lastIndexOf('/') + 1);
 	}
 
 }

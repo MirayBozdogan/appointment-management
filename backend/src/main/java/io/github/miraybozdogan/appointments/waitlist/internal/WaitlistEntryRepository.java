@@ -9,7 +9,7 @@ import org.springframework.data.jpa.repository.Query;
 
 interface WaitlistEntryRepository extends JpaRepository<WaitlistEntry, UUID> {
 
-	Optional<WaitlistEntry> findByIdAndBusinessId(UUID id, UUID businessId);
+	Optional<WaitlistEntry> findByIdAndBusinessIdAndCustomerId(UUID id, UUID businessId, UUID customerId);
 
 	boolean existsByBusinessIdAndCustomerIdAndServiceIdAndStatus(UUID businessId, UUID customerId, UUID serviceId,
 			WaitlistEntryStatus status);

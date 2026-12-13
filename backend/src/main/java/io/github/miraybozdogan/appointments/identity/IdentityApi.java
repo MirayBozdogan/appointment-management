@@ -14,9 +14,16 @@ public interface IdentityApi {
 	/**
 	 * @return the id of the signed-in user
 	 * @throws org.springframework.security.authentication.AuthenticationCredentialsNotFoundException
-	 *         if the request has no valid access token
+	 *         if the request has no valid access token, or its account does not exist (any more)
 	 */
 	UUID currentUserId();
+
+	/**
+	 * @return whether the signed-in user owns the business
+	 * @throws org.springframework.security.authentication.AuthenticationCredentialsNotFoundException
+	 *         if nobody is signed in
+	 */
+	boolean isOwner(UUID businessId);
 
 	/**
 	 * Makes a user the owner of a business that was just created, in the caller's transaction.

@@ -14,9 +14,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
-import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.test.context.event.ApplicationEvents;
@@ -24,7 +23,8 @@ import org.springframework.test.context.event.RecordApplicationEvents;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 
-import io.github.miraybozdogan.appointments.TestUsers;
+import io.github.miraybozdogan.appointments.TestApi;
+import io.github.miraybozdogan.appointments.TestApi.Business;
 import io.github.miraybozdogan.appointments.TestcontainersConfiguration;
 
 @Import(TestcontainersConfiguration.class)
@@ -50,37 +50,37 @@ class BookingApiTests {
 	@Autowired
 	JwtEncoder jwtEncoder;
 
-	/** Owns the businesses that the tests create. */
-	String owner;
+	TestApi api;
 
-	String businessId;
+	Business business;
 
 	String serviceId;
 
 	String staffId;
 
+	UUID customerId;
+
+	/** The {@code Authorization} header value of the customer who books. */
+	String customer;
+
 	@BeforeEach
 	void setUp() {
-		owner = new TestUsers(jdbc, jwtEncoder).newUser();
-		businessId = createBusiness();
-		serviceId = id(post("/api/businesses/" + businessId + "/services", """
-				{"name": "Saç kesimi", "durationMinutes": 30, "priceCents": 50000}
-				"""));
-		staffId = id(post("/api/businesses/" + businessId + "/staff", """
-				{"displayName": "Ayşe"}
-				"""));
-		put("/api/businesses/" + businessId + "/staff/" + staffId + "/services", """
-				{"serviceIds": ["%s"]}
-				""".formatted(serviceId));
-		put("/api/businesses/" + businessId + "/staff/" + staffId + "/working-hours", everyDay("09:00", "18:00"));
+		api = new TestApi(mvc, jdbc, jwtEncoder);
+		business = api.business("Europe/Istanbul");
+		serviceId = api.service(business, "Saç kesimi", 30);
+		staffId = api.staff(business, "Ayşe", serviceId);
+		api.workingHours(business, staffId, TestApi.everyDay("09:00", "18:00"));
+		customerId = api.users().create();
+		customer = api.users().bearer(customerId);
 	}
 
 	@Test
-	void booksAppointmentInsideWorkingHours() {
+	void booksAppointmentInsideWorkingHoursForTheSignedInCustomer() {
 		MvcTestResult result = book(at("10:00"));
 
 		assertThat(result).hasStatus(HttpStatus.CREATED);
 		assertThat(result).bodyJson().extractingPath("$.status").isEqualTo("BOOKED");
+		assertThat(result).bodyJson().extractingPath("$.customerId").isEqualTo(customerId.toString());
 		assertThat(result).bodyJson().extractingPath("$.endAt")
 				.isEqualTo(at("10:30").toInstant().toString());
 	}
@@ -112,33 +112,30 @@ class BookingApiTests {
 
 	@Test
 	void rejectsStaffWhoDoesNotPerformTheService() {
-		String otherServiceId = id(post("/api/businesses/" + businessId + "/services", """
-				{"name": "Boya", "durationMinutes": 60, "priceCents": 150000}
-				"""));
+		String otherServiceId = api.service(business, "Boya", 60);
 
-		assertThat(post("/api/businesses/" + businessId + "/appointments", """
-				{"staffId": "%s", "serviceId": "%s", "customerId": "%s", "startAt": "%s"}
-				""".formatted(staffId, otherServiceId, UUID.randomUUID(), at("10:00"))))
+		assertThat(api.send(HttpMethod.POST, customer, "/api/businesses/{b}/appointments", """
+				{"staffId": "%s", "serviceId": "%s", "startAt": "%s"}
+				""".formatted(staffId, otherServiceId, at("10:00")), business.id()))
 				.hasStatus(HttpStatus.UNPROCESSABLE_CONTENT);
 	}
 
 	@Test
 	void cancellingHoldsTheSlotForTheWaitlistAndCannotBeRepeated() {
-		String appointmentId = id(book(at("11:00")));
-		String cancelUri = "/api/businesses/" + businessId + "/appointments/" + appointmentId + "/cancel";
+		String appointmentId = TestApi.id(book(at("11:00")));
 
-		assertThat(mvc.post().uri(cancelUri)).hasStatusOk()
+		assertThat(cancel(customer, appointmentId)).hasStatusOk()
 				.bodyJson().extractingPath("$.status").isEqualTo("CANCELLED");
 
 		AppointmentCancelled cancelled = events.stream(AppointmentCancelled.class).findFirst().orElseThrow();
 		assertThat(cancelled.appointmentId()).hasToString(appointmentId);
 		assertThat(cancelled.startAt()).isEqualTo(at("11:00").toInstant());
 		// The waitlist may already have released the hold (nobody is waiting here), so only
-		// the slot is checked. WaitlistOfferTests covers what happens to the hold next.
-		assertThat(mvc.get().uri("/api/businesses/{b}/appointments/{a}", businessId, cancelled.holdId()))
-				.hasStatusOk()
+		// the slot is checked. WaitlistOfferTests covers what happens to the hold next. A hold
+		// belongs to no customer, so only the owner can see it.
+		assertThat(get(business.owner(), cancelled.holdId().toString())).hasStatusOk()
 				.bodyJson().extractingPath("$.startAt").isEqualTo(at("11:00").toInstant().toString());
-		assertThat(mvc.post().uri(cancelUri)).hasStatus(HttpStatus.CONFLICT);
+		assertThat(cancel(customer, appointmentId)).hasStatus(HttpStatus.CONFLICT);
 	}
 
 	@Test
@@ -149,11 +146,10 @@ class BookingApiTests {
 		jdbc.sql("""
 				INSERT INTO appointment (id, business_id, staff_id, service_id, customer_id, start_at, end_at, status)
 				VALUES (?, ?::uuid, ?::uuid, ?::uuid, ?, ?, ?, 'BOOKED')""")
-				.params(appointmentId, businessId, staffId, serviceId, UUID.randomUUID(), start, start.plusMinutes(30))
+				.params(appointmentId, business.id(), staffId, serviceId, customerId, start, start.plusMinutes(30))
 				.update();
 
-		assertThat(mvc.post().uri("/api/businesses/{b}/appointments/{a}/cancel", businessId, appointmentId))
-				.hasStatusOk();
+		assertThat(cancel(customer, appointmentId.toString())).hasStatusOk();
 
 		AppointmentCancelled cancelled = events.stream(AppointmentCancelled.class).findFirst().orElseThrow();
 		assertThat(cancelled.holdId()).isNull();
@@ -162,57 +158,56 @@ class BookingApiTests {
 	}
 
 	@Test
-	void doesNotExposeAppointmentsOfAnotherBusiness() {
-		String appointmentId = id(book(at("12:00")));
-		String otherBusinessId = createBusiness();
+	void onlyTheCustomerAndTheOwnerSeeAndCancelTheAppointment() {
+		String appointmentId = TestApi.id(book(at("12:00")));
+		String otherCustomer = api.users().newUser();
 
-		assertThat(mvc.get().uri("/api/businesses/{b}/appointments/{a}", otherBusinessId, appointmentId))
-				.hasStatus(HttpStatus.NOT_FOUND);
+		// For anyone else the appointment does not exist.
+		assertThat(get(otherCustomer, appointmentId)).hasStatus(HttpStatus.NOT_FOUND);
+		assertThat(cancel(otherCustomer, appointmentId)).hasStatus(HttpStatus.NOT_FOUND);
+		assertThat(get(null, appointmentId)).hasStatus(HttpStatus.UNAUTHORIZED);
+		assertThat(cancel(null, appointmentId)).hasStatus(HttpStatus.UNAUTHORIZED);
+		assertThat(bookAs(null, at("13:00"))).hasStatus(HttpStatus.UNAUTHORIZED);
+
+		assertThat(get(customer, appointmentId)).hasStatusOk();
+		assertThat(get(business.owner(), appointmentId)).hasStatusOk()
+				.bodyJson().extractingPath("$.status").isEqualTo("BOOKED");
+		assertThat(cancel(business.owner(), appointmentId)).as("the owner cancels for the customer")
+				.hasStatusOk().bodyJson().extractingPath("$.status").isEqualTo("CANCELLED");
+	}
+
+	@Test
+	void doesNotExposeAppointmentsOfAnotherBusiness() {
+		String appointmentId = TestApi.id(book(at("12:00")));
+		Business other = api.business("Europe/Istanbul");
+
+		for (String token : new String[] { customer, other.owner() }) {
+			assertThat(api.get(token, "/api/businesses/{b}/appointments/{a}", other.id(), appointmentId))
+					.hasStatus(HttpStatus.NOT_FOUND);
+		}
 	}
 
 	private MvcTestResult book(OffsetDateTime startAt) {
-		return post("/api/businesses/" + businessId + "/appointments", """
-				{"staffId": "%s", "serviceId": "%s", "customerId": "%s", "startAt": "%s"}
-				""".formatted(staffId, serviceId, UUID.randomUUID(), startAt));
+		return bookAs(customer, startAt);
+	}
+
+	private MvcTestResult bookAs(String token, OffsetDateTime startAt) {
+		return api.send(HttpMethod.POST, token, "/api/businesses/{b}/appointments", """
+				{"staffId": "%s", "serviceId": "%s", "startAt": "%s"}
+				""".formatted(staffId, serviceId, startAt), business.id());
+	}
+
+	private MvcTestResult get(String token, String appointmentId) {
+		return api.get(token, "/api/businesses/{b}/appointments/{a}", business.id(), appointmentId);
+	}
+
+	private MvcTestResult cancel(String token, String appointmentId) {
+		return api.send(HttpMethod.POST, token, "/api/businesses/{b}/appointments/{a}/cancel", null, business.id(),
+				appointmentId);
 	}
 
 	private static OffsetDateTime at(String localTime) {
 		return DAY.atTime(LocalTime.parse(localTime)).atZone(ISTANBUL).toOffsetDateTime();
-	}
-
-	static String everyDay(String start, String end) {
-		StringBuilder intervals = new StringBuilder();
-		for (String day : new String[] { "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY",
-				"SUNDAY" }) {
-			if (!intervals.isEmpty()) {
-				intervals.append(',');
-			}
-			intervals.append("""
-					{"dayOfWeek": "%s", "start": "%s", "end": "%s"}""".formatted(day, start, end));
-		}
-		return "{\"intervals\": [" + intervals + "]}";
-	}
-
-	private String createBusiness() {
-		String slug = "booking-" + UUID.randomUUID().toString().substring(0, 8);
-		return id(post("/api/businesses", """
-				{"name": "Test", "slug": "%s", "timezone": "Europe/Istanbul"}
-				""".formatted(slug)));
-	}
-
-	private MvcTestResult post(String uri, String json) {
-		return mvc.post().uri(uri).header(HttpHeaders.AUTHORIZATION, owner)
-				.contentType(MediaType.APPLICATION_JSON).content(json).exchange();
-	}
-
-	private void put(String uri, String json) {
-		assertThat(mvc.put().uri(uri).header(HttpHeaders.AUTHORIZATION, owner)
-				.contentType(MediaType.APPLICATION_JSON).content(json)).hasStatusOk();
-	}
-
-	private static String id(MvcTestResult result) {
-		String location = result.getResponse().getHeader("Location");
-		return location.substring(location.lastIndexOf('/') + 1);
 	}
 
 }

@@ -31,11 +31,14 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
+import org.springframework.test.web.servlet.assertj.MockMvcTester;
 
-import io.github.miraybozdogan.appointments.TestUsers;
+import io.github.miraybozdogan.appointments.TestApi;
+import io.github.miraybozdogan.appointments.TestApi.Business;
 import io.github.miraybozdogan.appointments.TestcontainersConfiguration;
 
 /**
@@ -45,6 +48,7 @@ import io.github.miraybozdogan.appointments.TestcontainersConfiguration;
  */
 @Import(TestcontainersConfiguration.class)
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
+@AutoConfigureMockMvc
 class ConcurrentBookingTests {
 
 	static final int CONCURRENT_REQUESTS = 20;
@@ -58,11 +62,17 @@ class ConcurrentBookingTests {
 	@Autowired
 	DataSource dataSource;
 
+	/** Only for the setup; the bookings themselves go over HTTP. */
+	@Autowired
+	MockMvcTester mvc;
+
 	@Autowired
 	JwtEncoder jwtEncoder;
 
-	/** Owns the businesses that the tests create. */
-	String owner;
+	TestApi api;
+
+	/** The {@code Authorization} header value of the customer who books. */
+	String customer;
 
 	final HttpClient http = HttpClient.newHttpClient();
 
@@ -73,20 +83,14 @@ class ConcurrentBookingTests {
 	String staffId;
 
 	@BeforeEach
-	void setUp() throws Exception {
-		owner = new TestUsers(jdbc, jwtEncoder).newUser();
-		businessId = createBusiness();
-		serviceId = id(send("POST", "/api/businesses/" + businessId + "/services", """
-				{"name": "Saç kesimi", "durationMinutes": 30, "priceCents": 50000}
-				"""));
-		staffId = id(send("POST", "/api/businesses/" + businessId + "/staff", """
-				{"displayName": "Ayşe"}
-				"""));
-		send("PUT", "/api/businesses/" + businessId + "/staff/" + staffId + "/services", """
-				{"serviceIds": ["%s"]}
-				""".formatted(serviceId));
-		send("PUT", "/api/businesses/" + businessId + "/staff/" + staffId + "/working-hours",
-				BookingApiTests.everyDay("09:00", "18:00"));
+	void setUp() {
+		api = new TestApi(mvc, jdbc, jwtEncoder);
+		Business business = api.business("Europe/Istanbul");
+		businessId = business.id();
+		serviceId = api.service(business, "Saç kesimi", 30);
+		staffId = api.staff(business, "Ayşe", serviceId);
+		api.workingHours(business, staffId, TestApi.everyDay("09:00", "18:00"));
+		customer = api.users().newUser();
 	}
 
 	@Test
@@ -160,9 +164,15 @@ class ConcurrentBookingTests {
 	}
 
 	private int book(String localTime) throws Exception {
-		return send("POST", "/api/businesses/" + businessId + "/appointments", """
-				{"staffId": "%s", "serviceId": "%s", "customerId": "%s", "startAt": "%s"}
-				""".formatted(staffId, serviceId, UUID.randomUUID(), at(localTime))).statusCode();
+		HttpRequest request = HttpRequest.newBuilder(
+				URI.create("http://localhost:" + port + "/api/businesses/" + businessId + "/appointments"))
+				.header("Content-Type", "application/json")
+				.header("Authorization", customer)
+				.POST(HttpRequest.BodyPublishers.ofString("""
+						{"staffId": "%s", "serviceId": "%s", "startAt": "%s"}
+						""".formatted(staffId, serviceId, at(localTime))))
+				.build();
+		return http.send(request, HttpResponse.BodyHandlers.ofString()).statusCode();
 	}
 
 	private void insertBooked(Connection connection, String start, String end) throws Exception {
@@ -173,7 +183,7 @@ class ConcurrentBookingTests {
 			insert.setString(2, businessId);
 			insert.setString(3, staffId);
 			insert.setString(4, serviceId);
-			insert.setObject(5, UUID.randomUUID());
+			insert.setObject(5, api.users().create());
 			insert.setObject(6, at(start));
 			insert.setObject(7, at(end));
 			insert.executeUpdate();
@@ -183,27 +193,6 @@ class ConcurrentBookingTests {
 	private static OffsetDateTime at(String localTime) {
 		return BookingApiTests.DAY.atTime(LocalTime.parse(localTime)).atZone(BookingApiTests.ISTANBUL)
 				.toOffsetDateTime();
-	}
-
-	private String createBusiness() throws Exception {
-		String slug = "concurrency-" + UUID.randomUUID().toString().substring(0, 8);
-		return id(send("POST", "/api/businesses", """
-				{"name": "Test", "slug": "%s", "timezone": "Europe/Istanbul"}
-				""".formatted(slug)));
-	}
-
-	private HttpResponse<String> send(String method, String path, String json) throws Exception {
-		HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
-				.header("Content-Type", "application/json")
-				.header("Authorization", owner)
-				.method(method, HttpRequest.BodyPublishers.ofString(json))
-				.build();
-		return http.send(request, HttpResponse.BodyHandlers.ofString());
-	}
-
-	private static String id(HttpResponse<String> response) {
-		String location = response.headers().firstValue("Location").orElseThrow();
-		return location.substring(location.lastIndexOf('/') + 1);
 	}
 
 }

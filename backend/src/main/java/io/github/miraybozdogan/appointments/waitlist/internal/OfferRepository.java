@@ -11,12 +11,13 @@ import org.springframework.data.jpa.repository.Query;
 
 interface OfferRepository extends JpaRepository<Offer, UUID> {
 
-	// Offers have no business_id column; the business is the one of their waitlist entry.
+	// Offers have no business_id or customer_id column; both are the ones of their waitlist entry.
 	@Query("""
 			select o from Offer o
 			where o.id = :id
-			  and exists (select 1 from WaitlistEntry e where e.id = o.waitlistEntryId and e.businessId = :businessId)""")
-	Optional<Offer> findByIdAndBusinessId(UUID id, UUID businessId);
+			  and exists (select 1 from WaitlistEntry e
+			              where e.id = o.waitlistEntryId and e.businessId = :businessId and e.customerId = :customerId)""")
+	Optional<Offer> findByIdAndBusinessIdAndCustomerId(UUID id, UUID businessId, UUID customerId);
 
 	/**
 	 * Moves a pending offer that has not expired to {@code status}. This single conditional

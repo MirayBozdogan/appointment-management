@@ -67,6 +67,8 @@ Intervals of one staff member on the same day must not overlap (exclusion constr
 `start_at`, `end_at`, `period` (generated from `start_at`/`end_at`, see ADR 0005), `status`,
 `version`, `created_at`, `cancelled_at`
 
+`customer_id` references `users`; the API sets it to the signed-in user who books.
+
 Appointments start on a 15-minute grid in the business's local time and must fit inside one
 working interval of the staff member.
 
@@ -93,6 +95,7 @@ A hold is only created when the cancelled appointment has not started yet.
 (nullable = any staff), `desired_from`, `desired_to`, `desired_window` (generated from
 `desired_from`/`desired_to`, see ADR 0005), `status`, `version`, `created_at`, `cancelled_at`
 
+- `customer_id` references `users`; the API sets it to the signed-in user who joins.
 - At most one `ACTIVE` entry per `(business_id, customer_id, service_id)` (partial unique index).
 
 `offer`: `id`, `waitlist_entry_id`, `hold_appointment_id`, `status`, `offered_at`,

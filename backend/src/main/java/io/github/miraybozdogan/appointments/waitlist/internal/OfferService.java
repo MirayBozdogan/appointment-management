@@ -16,6 +16,7 @@ import io.github.miraybozdogan.appointments.booking.AppointmentStatus;
 import io.github.miraybozdogan.appointments.booking.AppointmentView;
 import io.github.miraybozdogan.appointments.booking.BookingApi;
 import io.github.miraybozdogan.appointments.business.BusinessApi;
+import io.github.miraybozdogan.appointments.identity.IdentityApi;
 import io.github.miraybozdogan.appointments.waitlist.internal.OfferRepository.OverdueOffer;
 
 @Service
@@ -33,14 +34,17 @@ class OfferService {
 
 	private final BusinessApi businesses;
 
+	private final IdentityApi identity;
+
 	private final Clock clock;
 
 	OfferService(OfferRepository offers, WaitlistEntryRepository entries, BookingApi booking, BusinessApi businesses,
-			Clock clock) {
+			IdentityApi identity, Clock clock) {
 		this.offers = offers;
 		this.entries = entries;
 		this.booking = booking;
 		this.businesses = businesses;
+		this.identity = identity;
 		this.clock = clock;
 	}
 
@@ -143,8 +147,9 @@ class OfferService {
 		}
 	}
 
+	/** Only the customer it was made to sees an offer; for anyone else it does not exist. */
 	private Offer find(UUID businessId, UUID offerId) {
-		return offers.findByIdAndBusinessId(offerId, businessId)
+		return offers.findByIdAndBusinessIdAndCustomerId(offerId, businessId, identity.currentUserId())
 				.orElseThrow(() -> new OfferNotFoundException(offerId));
 	}
 

@@ -27,26 +27,31 @@ class IdentityService implements IdentityApi {
 	@Override
 	public UUID currentUserId() {
 		// Spring Security has already checked the token's signature, expiry and issuer.
-		if (SecurityContextHolder.getContext().getAuthentication() instanceof JwtAuthenticationToken token) {
-			return UUID.fromString(token.getToken().getSubject());
+		if (!(SecurityContextHolder.getContext().getAuthentication() instanceof JwtAuthenticationToken token)) {
+			throw new AuthenticationCredentialsNotFoundException("Sign in to do this");
 		}
-		throw new AuthenticationCredentialsNotFoundException("Sign in to do this");
+		UUID userId = UUID.fromString(token.getToken().getSubject());
+		// A valid token can outlive its account, for example after a database reset.
+		if (!users.existsById(userId)) {
+			throw new AuthenticationCredentialsNotFoundException("The account of this token does not exist");
+		}
+		return userId;
+	}
+
+	@Override
+	public boolean isOwner(UUID businessId) {
+		return memberships.existsByIdAndRole(new MembershipId(currentUserId(), businessId), MembershipRole.OWNER);
 	}
 
 	@Override
 	@Transactional
 	public void addOwner(UUID businessId, UUID userId) {
-		// A valid token can outlive its account, for example after a database reset.
-		if (!users.existsById(userId)) {
-			throw new UnknownUserException();
-		}
 		memberships.save(new BusinessMembership(userId, businessId, MembershipRole.OWNER));
 	}
 
 	@Override
 	public void requireOwner(UUID businessId) {
-		MembershipId id = new MembershipId(currentUserId(), businessId);
-		if (!memberships.existsByIdAndRole(id, MembershipRole.OWNER)) {
+		if (!isOwner(businessId)) {
 			throw new AccessDeniedException("Only the owner of this business can do this");
 		}
 	}

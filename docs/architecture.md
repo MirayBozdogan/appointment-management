@@ -38,6 +38,7 @@ flowchart LR
     booking --> staff
     booking --> catalog
     booking --> business
+    booking --> identity
     availability --> staff
     availability --> booking
     availability --> catalog
@@ -46,6 +47,7 @@ flowchart LR
     waitlist --> business
     waitlist --> catalog
     waitlist --> staff
+    waitlist --> identity
     booking -. AppointmentCancelled .-> waitlist
     booking -. events .-> notification
     waitlist -. events .-> notification
@@ -98,10 +100,12 @@ becomes bookable again.
   working hours and free slots needs no token. Services check permissions themselves through
   `IdentityApi`, before they change anything: creating a business needs a signed-in user, who
   becomes its `OWNER`, and changing its services, staff and working hours needs its owner.
+  Booking and joining the waitlist need a signed-in user, who is the customer.
   No valid token gives 401, a signed-in user without permission gets 403.
-- **Tenancy.** Business-scoped endpoints are under `/api/businesses/{businessId}/...`.
-  Every request checks that the caller is a member of that business, and every query filters
-  by `business_id`. Customers can only see their own appointments, waitlist entries and offers.
+- **Tenancy.** Business-scoped endpoints are under `/api/businesses/{businessId}/...`, and
+  every query filters by `business_id`. An appointment can be seen and cancelled by its
+  customer and by the business's owner; a waitlist entry or an offer only by its customer.
+  For anyone else these answer 404, as if they did not exist, so ids reveal nothing.
 - **Roles.** `CUSTOMER` (any signed-in user), `STAFF` and `OWNER` (per business, via
   `business_membership`).
 - **Traceability.** Cancellation, offer creation, acceptance, decline and expiry are written to

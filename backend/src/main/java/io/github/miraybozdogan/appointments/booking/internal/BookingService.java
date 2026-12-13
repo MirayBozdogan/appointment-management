@@ -27,6 +27,7 @@ import io.github.miraybozdogan.appointments.business.BusinessApi;
 import io.github.miraybozdogan.appointments.business.BusinessView;
 import io.github.miraybozdogan.appointments.catalog.CatalogApi;
 import io.github.miraybozdogan.appointments.catalog.ServiceView;
+import io.github.miraybozdogan.appointments.identity.IdentityApi;
 import io.github.miraybozdogan.appointments.staff.StaffApi;
 import io.github.miraybozdogan.appointments.staff.StaffView;
 import io.github.miraybozdogan.appointments.staff.WorkingInterval;
@@ -51,16 +52,19 @@ class BookingService implements BookingApi {
 
 	private final StaffApi staff;
 
+	private final IdentityApi identity;
+
 	private final ApplicationEventPublisher events;
 
 	private final Clock clock;
 
 	BookingService(AppointmentRepository appointments, BusinessApi businesses, CatalogApi catalog, StaffApi staff,
-			ApplicationEventPublisher events, Clock clock) {
+			IdentityApi identity, ApplicationEventPublisher events, Clock clock) {
 		this.appointments = appointments;
 		this.businesses = businesses;
 		this.catalog = catalog;
 		this.staff = staff;
+		this.identity = identity;
 		this.events = events;
 		this.clock = clock;
 	}
@@ -70,8 +74,14 @@ class BookingService implements BookingApi {
 		return find(businessId, appointmentId).toView();
 	}
 
+	AppointmentView getForCurrentUser(UUID businessId, UUID appointmentId) {
+		return findForCurrentUser(businessId, appointmentId).toView();
+	}
+
+	/** Books for the signed-in user. */
 	@Transactional
 	AppointmentView book(UUID businessId, BookAppointmentRequest request) {
+		UUID customerId = identity.currentUserId();
 		BusinessView business = businesses.get(businessId);
 		ServiceView service = catalog.get(businessId, request.serviceId());
 		StaffView member = staff.get(businessId, request.staffId());
@@ -94,8 +104,7 @@ class BookingService implements BookingApi {
 		checkGridAndWorkingHours(business.timezone(), start, end,
 				staff.workingHours(businessId, member.id()));
 
-		Appointment appointment = Appointment.book(businessId, member.id(), service.id(), request.customerId(),
-				start, end);
+		Appointment appointment = Appointment.book(businessId, member.id(), service.id(), customerId, start, end);
 		try {
 			// Flush now so a constraint violation surfaces here, inside this method.
 			return appointments.saveAndFlush(appointment).toView();
@@ -132,7 +141,7 @@ class BookingService implements BookingApi {
 	 */
 	@Transactional
 	AppointmentView cancel(UUID businessId, UUID appointmentId) {
-		Appointment appointment = find(businessId, appointmentId);
+		Appointment appointment = findForCurrentUser(businessId, appointmentId);
 		Instant now = clock.instant();
 		appointment.cancel(now);
 
@@ -185,6 +194,19 @@ class BookingService implements BookingApi {
 	private static boolean violates(DataIntegrityViolationException e, String constraint) {
 		return e.getCause() instanceof ConstraintViolationException cve
 				&& constraint.equals(cve.getConstraintName());
+	}
+
+	/**
+	 * Only the appointment's customer and the business's owner may see or cancel it. For anyone
+	 * else it does not exist, so that guessing ids reveals nothing about other people's bookings.
+	 */
+	private Appointment findForCurrentUser(UUID businessId, UUID appointmentId) {
+		UUID userId = identity.currentUserId();
+		Appointment appointment = find(businessId, appointmentId);
+		if (!userId.equals(appointment.customerId()) && !identity.isOwner(businessId)) {
+			throw new AppointmentNotFoundException(appointmentId);
+		}
+		return appointment;
 	}
 
 	private Appointment find(UUID businessId, UUID appointmentId) {
